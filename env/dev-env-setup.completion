@@ -1,0 +1,46 @@
+# bash completion for dev-env-setup
+
+_dev_env_setup_completions() {
+    local cur prev words cword
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    local opts="--all --modules --skip --node-version --list --dry-run --yes --version --help"
+    local modules="base jdk fcitx5 fonts nvm maven mariadb glab chrome terminator albert github-desktop dbeaver arcmenu dash-to-panel tiling-shell antigravity eclipse"
+
+    case "${prev}" in
+        --modules|--skip)
+            # 콤마(,)로 구분된 다중 모듈 자동완성 지원
+            local prefix=""
+            local current_token="${cur}"
+            if [[ "${cur}" == *,* ]]; then
+                prefix="${cur%,*},"
+                current_token="${cur##*,}"
+            fi
+
+            local candidates=()
+            local mod
+            for mod in ${modules}; do
+                if [[ "${mod}" == "${current_token}"* ]] && [[ ",${prefix}" != *",${mod},"* ]]; then
+                    candidates+=("${prefix}${mod}")
+                fi
+            done
+            COMPREPLY=("${candidates[@]}")
+            compopt -o nospace 2>/dev/null || true
+            return 0
+            ;;
+        --node-version)
+            COMPREPLY=( $(compgen -W "22 20 lts" -- "${cur}") )
+            return 0
+            ;;
+    esac
+
+    if [[ "${cur}" == -* ]]; then
+        COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+        return 0
+    fi
+
+    COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+}
+
+complete -F _dev_env_setup_completions dev-env-setup

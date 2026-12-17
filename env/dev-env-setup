@@ -1,0 +1,1119 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# dev-env-setup - Ubuntu 개발환경 자동 구축(Bootstrap) 스크립트
+# ==============================================================================
+#
+# [사용자 정보 및 사용법 (User Information & Usage)]
+# - 작성자 (Author)  : 김현수 (hskim@ymtech.co.kr)
+# - 버전 (Version)   : 1.0.0
+# - 지원 OS          : Ubuntu 24.04 LTS (Noble Numbat) / Debian 계열
+# - 설명 (Summary)   :
+#     신규 PC 또는 VM 환경에서 Adoptium Temurin 25 JDK, fcitx5-hangul, D2Coding 폰트,
+#     NVM/Node.js, Apache Maven, MariaDB, glab, Google Chrome, Terminator,
+#     Albert, GitHub Desktop, DBeaver CE, ArcMenu, Dash to Panel, Tiling Shell,
+#     Antigravity, Eclipse JEE(최신)를 일괄 또는 모듈 단위로 설치·초기화하는 독립 실행형 Bash 스크립트입니다.
+# - 사용법 (Usage)   :
+#     dev-env-setup [옵션]
+# - 실행 예시        :
+#     dev-env-setup                                      # 전체 모듈 설치 (확인 프롬프트 표시)
+#     dev-env-setup --yes                                # 확인 없이 전체 모듈 일괄 설치
+#     dev-env-setup --dry-run                            # 실제 설치 없이 Dry-Run 시뮬레이션
+#     dev-env-setup --modules jdk,maven,eclipse          # 지정한 모듈만 선택 설치
+#     dev-env-setup --skip mariadb,arcmenu --yes         # 특정 모듈 제외 후 전체 설치
+#     dev-env-setup --list                               # 설치 가능한 모듈 목록 확인
+#
+# [Bash 자동완성 파라미터 설명 (Bash Completion Parameter Description)]
+# - 자동완성 파일    : ~/.local/share/bash-completion/completions/dev-env-setup
+# - 지원 옵션        :
+#     --all                       : 전체 모듈 설치 (기본값)
+#     --modules <mod1,mod2>       : 설치할 모듈 지정 (콤마 구분, 모듈명 자동완성 지원)
+#     --skip <mod1,mod2>          : 전체 설치 시 제외할 모듈 지정 (콤마 구분, 모듈명 자동완성 지원)
+#     --node-version <ver>        : NVM으로 설치할 Node.js 버전 (자동완성: 22 20 lts)
+#     --list                      : 설치 가능한 모듈 목록 출력
+#     --dry-run                   : 실제 변경 없이 실행 계획만 시뮬레이션 출력
+#     --yes                       : 확인 프롬프트 없이 자동 진행
+#     --version                   : 버전 정보 출력
+#     --help                      : 도움말 출력
+# - 자동완성 대상 모듈 :
+#     base jdk fcitx5 fonts nvm maven mariadb glab chrome terminator
+#     albert github-desktop dbeaver arcmenu dash-to-panel tiling-shell
+#     antigravity eclipse
+# ==============================================================================
+
+set -euo pipefail
+
+readonly SCRIPT_NAME="dev-env-setup"
+readonly SCRIPT_VERSION="1.0.0"
+
+readonly ALL_MODULES=(
+    "base"
+    "jdk"
+    "fcitx5"
+    "fonts"
+    "nvm"
+    "maven"
+    "mariadb"
+    "glab"
+    "chrome"
+    "terminator"
+    "albert"
+    "github-desktop"
+    "dbeaver"
+    "arcmenu"
+    "dash-to-panel"
+    "tiling-shell"
+    "antigravity"
+    "eclipse"
+)
+
+# 기본 실행 옵션
+DRY_RUN=false
+AUTO_YES=false
+NODE_VERSION="22"
+SELECTED_MODULES=()
+SKIP_MODULES=()
+APT_UPDATED=false
+GNOME_EXT_TOOLS_READY=false
+
+# 색상 코드
+if [[ -t 1 ]]; then
+    readonly C_RESET='\033[0m'
+    readonly C_RED='\033[0;31m'
+    readonly C_GREEN='\033[0;32m'
+    readonly C_YELLOW='\033[0;33m'
+    readonly C_BLUE='\033[0;34m'
+    readonly C_CYAN='\033[0;36m'
+    readonly C_BOLD='\033[1m'
+else
+    readonly C_RESET=''
+    readonly C_RED=''
+    readonly C_GREEN=''
+    readonly C_YELLOW=''
+    readonly C_BLUE=''
+    readonly C_CYAN=''
+    readonly C_BOLD=''
+fi
+
+# ==============================================================================
+# 공통 유틸리티 함수
+# ==============================================================================
+
+log_info()    { printf "${C_BLUE}[INFO]${C_RESET} %s\n" "$*"; }
+log_ok()      { printf "${C_GREEN}[OK]${C_RESET} %s\n" "$*"; }
+log_warn()    { printf "${C_YELLOW}[WARN]${C_RESET} %s\n" "$*"; }
+log_err()     { printf "${C_RED}[ERROR]${C_RESET} %s\n" "$*" >&2; }
+log_section() { printf "\n${C_BOLD}${C_CYAN}==> %s${C_RESET}\n" "$*"; }
+
+run_cmd() {
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} %s\n" "$*"
+        return 0
+    fi
+    "$@"
+}
+
+run_bash() {
+    local cmd="$1"
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} bash -c %q\n" "${cmd}"
+        return 0
+    fi
+    bash -c "${cmd}"
+}
+
+ensure_apt_updated() {
+    if [[ "${APT_UPDATED}" == false ]]; then
+        run_cmd sudo apt-get update -y
+        APT_UPDATED=true
+    fi
+}
+
+apt_install() {
+    ensure_apt_updated
+    run_cmd sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "$@"
+}
+
+append_bashrc_block() {
+    local marker="$1"
+    local content="$2"
+    local bashrc="${HOME}/.bashrc"
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} %s에 [%s] 환경변수 블록 추가\n" "${bashrc}" "${marker}"
+        return 0
+    fi
+
+    touch "${bashrc}"
+    if grep -qF "# >>> ${marker} >>>" "${bashrc}"; then
+        log_info "${bashrc}에 [${marker}] 블록이 이미 존재합니다. 건너뜁니다."
+        return 0
+    fi
+
+    {
+        printf '\n# >>> %s >>>\n' "${marker}"
+        printf '%s\n' "${content}"
+        printf '# <<< %s <<<\n' "${marker}"
+    } >> "${bashrc}"
+    log_ok "${bashrc}에 [${marker}] 블록을 추가했습니다."
+}
+
+is_valid_module() {
+    local target="$1"
+    local mod
+    for mod in "${ALL_MODULES[@]}"; do
+        if [[ "${mod}" == "${target}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+is_in_array() {
+    local needle="$1"
+    shift
+    local item
+    for item in "$@"; do
+        if [[ "${item}" == "${needle}" ]]; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+print_usage() {
+    cat <<EOF
+사용법: ${SCRIPT_NAME} [옵션]
+
+Ubuntu 개발환경을 일괄 또는 모듈별로 자동 설치하는 스크립트입니다.
+
+옵션:
+  --all                       전체 모듈 설치 (기본값)
+  --modules <mod1,mod2>       지정한 모듈만 선택 설치 (콤마로 구분)
+  --skip <mod1,mod2>          전체 설치 시 제외할 모듈 지정 (콤마로 구분)
+  --node-version <버전>       NVM으로 설치할 Node.js 버전 (기본값: 22)
+  --list                      설치 가능한 모듈 목록 출력
+  --dry-run                   실제 설치 없이 실행 계획만 시뮬레이션 출력
+  --yes                       확인 프롬프트 없이 자동 진행
+  --version                   버전 정보 출력
+  --help                      이 도움말 출력
+
+예시:
+  ${SCRIPT_NAME}                                  # 전체 모듈 설치
+  ${SCRIPT_NAME} --yes                            # 확인 없이 전체 설치
+  ${SCRIPT_NAME} --dry-run                        # Dry-run 시뮬레이션
+  ${SCRIPT_NAME} --modules jdk,fcitx5,eclipse     # 지정 모듈만 설치
+  ${SCRIPT_NAME} --skip mariadb,arcmenu           # 특정 모듈 제외 후 설치
+EOF
+}
+
+print_modules() {
+    cat <<'EOF'
+설치 가능한 모듈 목록:
+  base             기본 CLI 및 빌드 도구 (git, curl, wget, jq, vim, tree, build-essential 등)
+  jdk              Adoptium Temurin 25 JDK 설치 및 JAVA_HOME 설정
+  fcitx5           한글 입력기 (fcitx5, fcitx5-hangul, fcitx5-config-qt) 및 im-config 설정
+  fonts            D2Coding 폰트 (최신 릴리스) + Noto CJK 폰트
+  nvm              NVM 최신 버전 + Node.js 설치
+  maven            Apache Maven 최신 3.9.x (/opt/apache-maven) 설치 및 환경변수 등록
+  mariadb          MariaDB Server/Client 설치 및 서비스 활성화
+  glab             GitLab CLI (glab) 설치
+  chrome           Google Chrome (google-chrome-stable) 공식 APT 저장소 설치
+  terminator       Terminator 터미널 설치
+  albert           Albert 런처 (OBS 공식 APT 저장소) 설치
+  github-desktop   GitHub Desktop (shiftkey 최신 .deb) 설치
+  dbeaver          DBeaver CE (최신 .deb) 설치
+  arcmenu          GNOME Tweaks/Extension Manager + ArcMenu 확장 설치 및 활성화
+  dash-to-panel    GNOME Tweaks/Extension Manager + Dash to Panel 확장 설치 및 활성화
+  tiling-shell     GNOME Tweaks/Extension Manager + Tiling Shell 확장 설치 및 활성화
+  antigravity      Google Antigravity 앱 (2.x 최신, /opt/antigravity 및 .desktop) 설치
+  eclipse          Eclipse JEE (Enterprise Java & Web) 최신 버전 자동 설치
+EOF
+}
+
+# ==============================================================================
+# 모듈별 설치 함수
+# ==============================================================================
+
+install_base() {
+    log_section "1. 기본 CLI 및 빌드 도구 설치 (base)"
+    apt_install \
+        apt-transport-https \
+        build-essential \
+        ca-certificates \
+        curl \
+        file \
+        git \
+        gnupg \
+        jq \
+        lsb-release \
+        python3 \
+        software-properties-common \
+        tree \
+        unzip \
+        vim \
+        wget
+    log_ok "기본 CLI 및 빌드 도구 설치 완료"
+}
+
+install_jdk() {
+    log_section "2. Adoptium Temurin 25 JDK 설치 (jdk)"
+    local codename
+    codename="$(lsb_release -cs)"
+
+    run_cmd sudo install -d -m 0755 /etc/apt/keyrings
+    run_bash "wget -qO - https://packages.adoptium.net/artifactory/api/gpg/key/public | sudo gpg --dearmor --yes -o /etc/apt/keyrings/adoptium.gpg"
+    run_bash "echo 'deb [signed-by=/etc/apt/keyrings/adoptium.gpg] https://packages.adoptium.net/artifactory/deb ${codename} main' | sudo tee /etc/apt/sources.list.d/adoptium.list >/dev/null"
+
+    APT_UPDATED=false
+    apt_install temurin-25-jdk
+
+    run_cmd sudo update-java-alternatives -s temurin-25-jdk-amd64
+    append_bashrc_block "JAVA_HOME" 'export JAVA_HOME="/usr/lib/jvm/temurin-25-jdk-amd64"
+export PATH="${JAVA_HOME}/bin:${PATH}"'
+    log_ok "Adoptium Temurin 25 JDK 설치 및 기본값 설정 완료"
+}
+
+install_fcitx5() {
+    log_section "3. 한글 입력기 fcitx5-hangul 설치 (fcitx5)"
+    apt_install \
+        fcitx5 \
+        fcitx5-config-qt \
+        fcitx5-frontend-all \
+        fcitx5-hangul \
+        im-config
+
+    run_cmd im-config -n fcitx5
+
+    append_bashrc_block "FCITX5_IM" 'export GTK_IM_MODULE=fcitx
+export QT_IM_MODULE=fcitx
+export XMODIFIERS=@im=fcitx'
+
+    log_ok "fcitx5-hangul 설치 및 기본 입력기(im-config) 설정 완료"
+    log_warn "재로그인 후 'fcitx5-configtool'에서 Hangul 입력기와 한/영 전환 키를 확인하세요."
+}
+
+install_fonts() {
+    log_section "4. D2Coding 및 Noto CJK 폰트 설치 (fonts)"
+    apt_install fontconfig fonts-noto-cjk unzip
+
+    local font_dir="${HOME}/.local/share/fonts/D2Coding"
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} GitHub naver/d2codingfont 최신 릴리스 다운로드 → %s 압축 해제 및 fc-cache 실행\n" "${font_dir}"
+        return 0
+    fi
+
+    local zip_url
+    zip_url="$(curl -fsSL https://api.github.com/repos/naver/d2codingfont/releases/latest \
+        | jq -r '.assets[] | select(.name | test("D2Coding.*\\.zip$"; "i")) | .browser_download_url' \
+        | head -n 1)"
+
+    if [[ -z "${zip_url}" ]]; then
+        log_err "D2Coding 최신 릴리스 URL을 조회하지 못했습니다."
+        return 1
+    fi
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d)"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+
+    log_info "D2Coding 다운로드: ${zip_url}"
+    curl -fsSL "${zip_url}" -o "${tmp_dir}/D2Coding.zip"
+    mkdir -p "${font_dir}"
+    unzip -qo "${tmp_dir}/D2Coding.zip" -d "${tmp_dir}/extracted"
+    find "${tmp_dir}/extracted" -type f \( -iname '*.ttf' -o -iname '*.ttc' \) -exec cp -f {} "${font_dir}/" \;
+    fc-cache -fv "${HOME}/.local/share/fonts" >/dev/null
+    log_ok "D2Coding 및 Noto CJK 폰트 설치 완료"
+}
+
+install_nvm() {
+    log_section "5. NVM 및 Node.js v${NODE_VERSION} 설치 (nvm)"
+    local nvm_dir="${HOME}/.nvm"
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} NVM 최신 릴리스 설치 및 Node.js %s 설치\n" "${NODE_VERSION}"
+        return 0
+    fi
+
+    local nvm_tag
+    nvm_tag="$(curl -fsSL https://api.github.com/repos/nvm-sh/nvm/releases/latest | jq -r '.tag_name' || echo "v0.40.3")"
+    if [[ -z "${nvm_tag}" || "${nvm_tag}" == "null" ]]; then
+        nvm_tag="v0.40.3"
+    fi
+
+    if [[ ! -s "${nvm_dir}/nvm.sh" ]]; then
+        log_info "NVM ${nvm_tag} 설치 중..."
+        curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/${nvm_tag}/install.sh" | bash
+    else
+        log_info "NVM이 이미 설치되어 있습니다."
+    fi
+
+    # 현재 셸에서 nvm 로드 후 Node 설치
+    export NVM_DIR="${nvm_dir}"
+    # shellcheck source=/dev/null
+    [[ -s "${NVM_DIR}/nvm.sh" ]] && source "${NVM_DIR}/nvm.sh"
+
+    if [[ "${NODE_VERSION}" == "lts" ]]; then
+        nvm install --lts
+        nvm alias default 'lts/*'
+    else
+        nvm install "${NODE_VERSION}"
+        nvm alias default "${NODE_VERSION}"
+    fi
+    log_ok "NVM 및 Node.js ($(node -v)) 설치 완료"
+}
+
+install_maven() {
+    log_section "6. Apache Maven 최신 3.9.x 설치 (maven)"
+    local fallback_ver="3.9.14"
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} Apache Maven 최신 3.9.x 다운로드 → /opt/apache-maven 설치 및 MAVEN_HOME 등록\n"
+        return 0
+    fi
+
+    local maven_ver
+    maven_ver="$(curl -fsSL https://dlcdn.apache.org/maven/maven-3/ \
+        | grep -oE '3\.9\.[0-9]+' | sort -V | tail -n 1 || true)"
+    if [[ -z "${maven_ver}" ]]; then
+        maven_ver="${fallback_ver}"
+    fi
+
+    local target_dir="/opt/apache-maven-${maven_ver}"
+    local link_dir="/opt/apache-maven"
+    local url="https://dlcdn.apache.org/maven/maven-3/${maven_ver}/binaries/apache-maven-${maven_ver}-bin.tar.gz"
+
+    if [[ -d "${target_dir}" ]]; then
+        log_info "Apache Maven ${maven_ver}이 이미 ${target_dir}에 존재합니다."
+    else
+        local tmp_tar="/tmp/apache-maven-${maven_ver}-bin.tar.gz"
+        log_info "Apache Maven ${maven_ver} 다운로드 중..."
+        curl -fSL "${url}" -o "${tmp_tar}"
+        sudo tar -xzf "${tmp_tar}" -C /opt
+        rm -f "${tmp_tar}"
+    fi
+
+    sudo ln -sfn "${target_dir}" "${link_dir}"
+    sudo ln -sfn "${link_dir}/bin/mvn" /usr/local/bin/mvn
+
+    append_bashrc_block "MAVEN_HOME" 'export MAVEN_HOME="/opt/apache-maven"
+export PATH="${MAVEN_HOME}/bin:${PATH}"'
+
+    log_ok "Apache Maven ${maven_ver} 설치 완료 (${link_dir})"
+}
+
+install_mariadb() {
+    log_section "7. MariaDB Server & Client 설치 (mariadb)"
+    apt_install mariadb-server mariadb-client
+    run_cmd sudo systemctl enable --now mariadb
+    log_ok "MariaDB 설치 및 서비스 활성화 완료"
+    log_warn "초기 보안 설정이 필요하면 'sudo mariadb-secure-installation'을 실행하세요."
+}
+
+install_glab() {
+    log_section "8. GitLab CLI (glab) 설치 (glab)"
+    apt_install glab
+    log_ok "glab 설치 완료 (로그인: 'glab auth login')"
+}
+
+install_chrome() {
+    log_section "9. Google Chrome 설치 (chrome)"
+    run_cmd sudo install -d -m 0755 /etc/apt/keyrings
+    run_bash "wget -qO - https://dl.google.com/linux/linux_signing_key.pub | sudo gpg --dearmor --yes -o /etc/apt/keyrings/google-chrome.gpg"
+    run_bash "echo 'deb [arch=amd64 signed-by=/etc/apt/keyrings/google-chrome.gpg] https://dl.google.com/linux/chrome/deb/ stable main' | sudo tee /etc/apt/sources.list.d/google-chrome.list >/dev/null"
+
+    APT_UPDATED=false
+    apt_install google-chrome-stable
+    log_ok "Google Chrome 설치 완료"
+}
+
+install_terminator() {
+    log_section "10. Terminator 설치 (terminator)"
+    apt_install terminator
+    log_ok "Terminator 설치 완료"
+}
+
+install_albert() {
+    log_section "11. Albert 런처 설치 (albert)"
+    local version_id
+    version_id="$(. /etc/os-release && echo "${VERSION_ID}")"
+    local repo_base="https://download.opensuse.org/repositories/home:/manuelschneid3r/xUbuntu_${version_id}"
+
+    run_cmd sudo install -d -m 0755 /etc/apt/keyrings
+    run_bash "curl -fsSL '${repo_base}/Release.key' | sudo gpg --dearmor --yes -o /etc/apt/keyrings/albert.gpg"
+    run_bash "echo 'deb [signed-by=/etc/apt/keyrings/albert.gpg] ${repo_base}/ /' | sudo tee /etc/apt/sources.list.d/albert.list >/dev/null"
+
+    APT_UPDATED=false
+    apt_install albert
+    log_ok "Albert 설치 완료"
+}
+
+install_github_desktop() {
+    log_section "12. GitHub Desktop 설치 (github-desktop)"
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} shiftkey/desktop 최신 .deb 릴리스 다운로드 및 apt 설치\n"
+        return 0
+    fi
+
+    local deb_url
+    deb_url="$(curl -fsSL https://api.github.com/repos/shiftkey/desktop/releases/latest \
+        | jq -r '.assets[] | select(.name | test("linux.*amd64\\.deb$"; "i")) | .browser_download_url' \
+        | head -n 1)"
+
+    if [[ -z "${deb_url}" ]]; then
+        log_err "GitHub Desktop 최신 .deb URL을 조회하지 못했습니다."
+        return 1
+    fi
+
+    local tmp_deb="/tmp/github-desktop-latest.deb"
+    log_info "GitHub Desktop 다운로드: ${deb_url}"
+    curl -fSL "${deb_url}" -o "${tmp_deb}"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${tmp_deb}"
+    rm -f "${tmp_deb}"
+    log_ok "GitHub Desktop 설치 완료"
+}
+
+install_dbeaver() {
+    log_section "13. DBeaver CE 설치 (dbeaver)"
+    local deb_url="https://dbeaver.io/files/dbeaver-ce_latest_amd64.deb"
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} %s 다운로드 및 apt 설치\n" "${deb_url}"
+        return 0
+    fi
+
+    local tmp_deb="/tmp/dbeaver-ce_latest_amd64.deb"
+    log_info "DBeaver CE 다운로드: ${deb_url}"
+    curl -fSL "${deb_url}" -o "${tmp_deb}"
+    sudo DEBIAN_FRONTEND=noninteractive apt-get install -y "${tmp_deb}"
+    rm -f "${tmp_deb}"
+    log_ok "DBeaver CE 설치 완료"
+}
+
+install_gnome_extension() {
+    local ext_name="$1"
+    local ext_uuid="$2"
+
+    if [[ "${GNOME_EXT_TOOLS_READY}" == false ]]; then
+        apt_install gnome-tweaks gnome-shell-extension-manager pipx
+        GNOME_EXT_TOOLS_READY=true
+    fi
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} pipx install gnome-extensions-cli && gext install %s && gext enable %s\n" "${ext_uuid}" "${ext_uuid}"
+        return 0
+    fi
+
+    export PATH="${HOME}/.local/bin:${PATH}"
+    if ! command -v gext >/dev/null 2>&1; then
+        pipx install gnome-extensions-cli --system-site-packages
+    fi
+
+    if command -v gnome-shell >/dev/null 2>&1; then
+        gext install "${ext_uuid}" || log_warn "${ext_name} 자동 설치 실패 시 Extension Manager 앱에서 직접 설치하세요."
+        gext enable "${ext_uuid}" || true
+        log_ok "${ext_name} 설치 및 활성화 요청 완료 (재로그인 후 적용)"
+    else
+        log_warn "GNOME Shell이 감지되지 않아 ${ext_name} 설치를 건너뜁니다."
+    fi
+}
+
+install_arcmenu() {
+    log_section "14. GNOME 확장 관리 도구 및 ArcMenu 설치 (arcmenu)"
+    install_gnome_extension "ArcMenu" "arcmenu@arcmenu.com"
+}
+
+install_dash_to_panel() {
+    log_section "15. GNOME 확장 Dash to Panel 설치 (dash-to-panel)"
+    install_gnome_extension "Dash to Panel" "dash-to-panel@jderose9.github.com"
+}
+
+install_tiling_shell() {
+    log_section "16. GNOME 확장 Tiling Shell 설치 (tiling-shell)"
+    install_gnome_extension "Tiling Shell" "tilingshell@ferrarodomenico.com"
+}
+
+resolve_antigravity_latest_url() {
+    local platform_arch="$1"
+    python3 - "${platform_arch}" <<'PY'
+import json
+import re
+import sys
+import urllib.request
+import xml.etree.ElementTree as ET
+
+platform_arch = sys.argv[1].strip()
+bucket_base = "https://storage.googleapis.com/antigravity-public"
+hub_prefix = "antigravity-hub/"
+target_suffix = f"/linux-{platform_arch}/Antigravity.tar.gz"
+discovered = {}
+
+def add_candidate(ver_str, build_str):
+    parts = ver_str.split(".")
+    try:
+        if int(parts[0]) < 2:
+            return
+    except Exception:
+        return
+    discovered[(ver_str, build_str)] = f"{bucket_base}/{hub_prefix}{ver_str}-{build_str}{target_suffix}"
+
+def fetch_url_text(url, timeout=10):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+# 1. GCS JSON API 조회
+try:
+    page_token = ""
+    while True:
+        api_url = f"https://storage.googleapis.com/storage/v1/b/antigravity-public/o?prefix={hub_prefix}&delimiter=/"
+        if page_token:
+            api_url += f"&pageToken={page_token}"
+        data = json.loads(fetch_url_text(api_url))
+        for prefix in data.get("prefixes", []):
+            m = re.match(r"^antigravity-hub/([0-9]+(?:\.[0-9]+)+)-([0-9]+)/$", prefix)
+            if m:
+                add_candidate(m.group(1), m.group(2))
+        page_token = data.get("nextPageToken", "")
+        if not page_token:
+            break
+except Exception:
+    pass
+
+# 2. GCS XML Bucket Listing 폴백 조회
+if not discovered:
+    try:
+        marker = ""
+        while True:
+            xml_url = f"{bucket_base}/?prefix={hub_prefix}&delimiter=/"
+            if marker:
+                xml_url += f"&marker={marker}"
+            root = ET.fromstring(fetch_url_text(xml_url))
+            for elem in root.iter():
+                if elem.tag.endswith("Prefix") and elem.text:
+                    m = re.match(r"^antigravity-hub/([0-9]+(?:\.[0-9]+)+)-([0-9]+)/$", elem.text.strip())
+                    if m:
+                        add_candidate(m.group(1), m.group(2))
+            is_truncated = False
+            next_marker = ""
+            for elem in root.iter():
+                if elem.tag.endswith("IsTruncated") and elem.text and elem.text.strip().lower() == "true":
+                    is_truncated = True
+                elif elem.tag.endswith("NextMarker") and elem.text:
+                    next_marker = elem.text.strip()
+            if is_truncated and next_marker:
+                marker = next_marker
+            else:
+                break
+    except Exception:
+        pass
+
+# 3. 공식 Auto-Updater Cloud Run Releases 엔드포인트 보조 조회
+for u_url in (
+    "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/releases",
+    "https://antigravity-auto-updater-974169037036.us-central1.run.app/releases",
+):
+    try:
+        rel_data = json.loads(fetch_url_text(u_url, timeout=8))
+        if isinstance(rel_data, list):
+            for item in rel_data:
+                if isinstance(item, dict):
+                    v = str(item.get("version", "")).strip()
+                    b = str(item.get("execution_id") or item.get("build_id") or item.get("build") or "").strip()
+                    if re.match(r"^[0-9]+(?:\.[0-9]+)+$", v) and re.match(r"^[0-9]+$", b):
+                        add_candidate(v, b)
+    except Exception:
+        pass
+
+# 4. 공식 Auto-Updater latest-x64-linux.yml 매니페스트 보조 조회
+if platform_arch == "x64":
+    try:
+        yml_text = fetch_url_text("https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/manifest/latest-x64-linux.yml", timeout=8)
+        for m in re.finditer(r"antigravity-hub/([0-9]+(?:\.[0-9]+)+)-([0-9]+)/", yml_text):
+            add_candidate(m.group(1), m.group(2))
+    except Exception:
+        pass
+
+if not discovered:
+    sys.exit(1)
+
+def parse_ver_key(item):
+    ver_str, build_str = item[0]
+    ver_nums = [int(x) for x in re.findall(r"[0-9]+", ver_str)]
+    try:
+        build_num = int(build_str)
+    except Exception:
+        build_num = 0
+    return (ver_nums, build_num)
+
+(latest_ver, latest_build), latest_url = sorted(discovered.items(), key=parse_ver_key, reverse=True)[0]
+print(f"{latest_ver}|{latest_build}|{latest_url}")
+PY
+}
+
+remove_legacy_antigravity() {
+    log_info "[1/3] 기존 Antigravity 및 충돌 파일 확인/삭제 중..."
+    local paths_rm_rf=(
+        "/opt/antigravity"
+        "/usr/share/antigravity"
+    )
+    local paths_rm_f=(
+        "/usr/local/bin/antigravity"
+        "/usr/bin/antigravity"
+        "/usr/share/applications/antigravity.desktop"
+        "/usr/share/icons/hicolor/512x512/apps/antigravity.png"
+    )
+
+    local p
+    for p in "${paths_rm_rf[@]}"; do
+        if [[ -d "${p}" ]]; then
+            run_cmd sudo rm -rf "${p}"
+        fi
+    done
+    for p in "${paths_rm_f[@]}"; do
+        if [[ -L "${p}" || -f "${p}" ]]; then
+            run_cmd sudo rm -f "${p}"
+        fi
+    done
+}
+
+configure_antigravity_env() {
+    local exec_bin="/opt/antigravity/antigravity"
+    local asar_file="/opt/antigravity/resources/app.asar"
+    local icon_file="/opt/antigravity/icon.png"
+
+    log_info "[3/3] 시스템 심볼릭 링크, 아이콘 추출 및 .desktop 등록 중..."
+    if [[ "${DRY_RUN}" == true ]] || [[ -f "${exec_bin}" ]]; then
+        run_cmd sudo ln -sf "${exec_bin}" /usr/local/bin/antigravity
+    else
+        log_warn "실행 파일(${exec_bin})을 찾을 수 없어 심볼릭 링크 생성을 건너뜁니다."
+    fi
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} app.asar PNG 청크 파싱 → %s 및 /usr/share/icons/hicolor/512x512/apps/antigravity.png 복사\n" "${icon_file}"
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} /usr/share/applications/antigravity.desktop 생성 및 update-desktop-database 실행\n"
+        return 0
+    fi
+
+    if [[ -f "${asar_file}" ]]; then
+        sudo python3 - "${asar_file}" "${icon_file}" <<'PY' || true
+import os, struct, sys
+
+asar_path = sys.argv[1]
+out_path = sys.argv[2]
+if not os.path.exists(asar_path):
+    sys.exit(1)
+
+with open(asar_path, "rb") as f:
+    data = f.read()
+
+png_magic = b"\x89PNG\r\n\x1a\n"
+start = 0
+candidates = []
+
+while True:
+    pos = data.find(png_magic, start)
+    if pos == -1:
+        break
+    curr = pos + 8
+    valid = False
+    width, height = 0, 0
+    while curr + 8 <= len(data):
+        chunk_len = struct.unpack(">I", data[curr:curr+4])[0]
+        chunk_type = data[curr+4:curr+8]
+        chunk_total = 8 + chunk_len + 4
+        if curr + chunk_total > len(data):
+            break
+        if chunk_type == b"IHDR" and chunk_len >= 8:
+            width, height = struct.unpack(">II", data[curr+8:curr+16])
+        curr += chunk_total
+        if chunk_type == b"IEND":
+            valid = True
+            break
+    if valid:
+        chunk_data = data[pos:curr]
+        candidates.append((chunk_data, width, height, len(chunk_data)))
+        start = curr
+    else:
+        start = pos + 8
+
+if candidates:
+    square_candidates = [c for c in candidates if c[1] == c[2] and c[1] >= 64]
+    best = max(square_candidates, key=lambda c: (c[1], c[3])) if square_candidates else max(candidates, key=lambda c: c[3])
+    with open(out_path, "wb") as f:
+        f.write(best[0])
+PY
+    fi
+
+    local is_valid_png=false
+    if [[ -f "${icon_file}" ]]; then
+        local mime=""
+        mime="$(file -b --mime-type "${icon_file}" 2>/dev/null || true)"
+        if [[ "${mime}" == "image/png" ]]; then
+            is_valid_png=true
+        else
+            log_warn "추출된 아이콘이 유효한 PNG가 아니므로 제거합니다."
+            sudo rm -f "${icon_file}"
+        fi
+    fi
+
+    if [[ "${is_valid_png}" == false ]]; then
+        local fallback_icon=""
+        fallback_icon="$(find /opt/antigravity-ide -type f \( -name "code.png" -o -name "*antigravity*.png" -o -name "*icon*.png" \) 2>/dev/null | head -n 1 || true)"
+        if [[ -n "${fallback_icon}" && -f "${fallback_icon}" ]]; then
+            sudo cp "${fallback_icon}" "${icon_file}"
+            is_valid_png=true
+        fi
+    fi
+
+    if [[ "${is_valid_png}" == true ]]; then
+        sudo mkdir -p /usr/share/icons/hicolor/512x512/apps
+        sudo cp "${icon_file}" /usr/share/icons/hicolor/512x512/apps/antigravity.png
+    fi
+
+    local icon_entry=""
+    if [[ -f "${icon_file}" ]]; then
+        icon_entry="Icon=${icon_file}"
+    fi
+
+    cat <<EOF | sudo tee /usr/share/applications/antigravity.desktop >/dev/null
+[Desktop Entry]
+Name=Antigravity
+Comment=Antigravity Platform
+Exec=/usr/local/bin/antigravity %U
+${icon_entry}
+Terminal=false
+Type=Application
+Categories=Development;Utility;
+EOF
+    sudo update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+}
+
+install_antigravity() {
+    log_section "17. Google Antigravity 앱 설치 (antigravity)"
+
+    local arch_type
+    arch_type="$(uname -m)"
+    local platform_arch=""
+    case "${arch_type}" in
+        x86_64|amd64|x64) platform_arch="x64" ;;
+        arm64|aarch64|arm) platform_arch="arm" ;;
+        *)
+            log_err "지원하지 않는 CPU 아키텍처입니다: ${arch_type}"
+            return 1
+            ;;
+    esac
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} Google Antigravity 2.x 최신 [linux-%s] tar.gz 원격 조회 및 다운로드\n" "${platform_arch}"
+        remove_legacy_antigravity
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} /opt/antigravity 배치 및 chrome-sandbox 권한(chown root:root, chmod 4755) 설정\n"
+        configure_antigravity_env
+        return 0
+    fi
+
+    if ! command -v python3 >/dev/null 2>&1; then
+        apt_install python3 file
+    fi
+
+    local resolved=""
+    if ! resolved="$(resolve_antigravity_latest_url "${platform_arch}")" || [[ -z "${resolved}" ]]; then
+        log_err "Google Antigravity 2.x 최신 버전 정보를 조회하지 못했습니다."
+        return 1
+    fi
+
+    local latest_ver build_id dl_url
+    IFS='|' read -r latest_ver build_id dl_url <<< "${resolved}"
+    log_info "Antigravity 최신 버전 감지: v${latest_ver} (Build: ${build_id})"
+
+    local tmp_dir
+    tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/antigravity_dl_XXXXXX")"
+    trap 'rm -rf "${tmp_dir}"' RETURN
+    local tmp_tar="${tmp_dir}/Antigravity.tar.gz"
+
+    log_info "다운로드 중: ${dl_url}"
+    curl -fSL "${dl_url}" -o "${tmp_tar}"
+    if ! tar -tzf "${tmp_tar}" >/dev/null 2>&1; then
+        log_err "다운로드된 Antigravity 아카이브가 손상되었습니다."
+        return 1
+    fi
+
+    remove_legacy_antigravity
+
+    log_info "[2/3] /opt/antigravity 압축 해제 및 배치 중..."
+    local extract_dir="${tmp_dir}/extracted"
+    mkdir -p "${extract_dir}"
+    tar -xzf "${tmp_tar}" -C "${extract_dir}"
+
+    local source_dir=""
+    if [[ -d "${extract_dir}/antigravity-${platform_arch}" ]]; then
+        source_dir="${extract_dir}/antigravity-${platform_arch}"
+    elif [[ -d "${extract_dir}/Antigravity-${platform_arch}" ]]; then
+        source_dir="${extract_dir}/Antigravity-${platform_arch}"
+    else
+        local items=("${extract_dir}"/*)
+        if [[ ${#items[@]} -eq 1 && -d "${items[0]}" ]]; then
+            source_dir="${items[0]}"
+        fi
+    fi
+
+    sudo mkdir -p /opt/antigravity
+    if [[ -n "${source_dir}" ]]; then
+        sudo cp -r "${source_dir}"/. /opt/antigravity/
+    else
+        sudo cp -r "${extract_dir}"/. /opt/antigravity/
+    fi
+    sudo chmod -R 755 /opt/antigravity
+
+    if [[ -f "/opt/antigravity/chrome-sandbox" ]]; then
+        sudo chown root:root /opt/antigravity/chrome-sandbox
+        sudo chmod 4755 /opt/antigravity/chrome-sandbox
+    fi
+
+    configure_antigravity_env
+    log_ok "Google Antigravity 앱 (v${latest_ver}) 설치 및 .desktop 등록 완료"
+}
+
+install_eclipse() {
+    log_section "18. Eclipse IDE for Enterprise Java & Web Developers (JEE) 최신 버전 설치 (eclipse)"
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} Eclipse EPP release.xml에서 최신 JEE 버전 조회 → /opt/eclipse 설치 및 .desktop 생성\n"
+        return 0
+    fi
+
+    local release_xml
+    release_xml="$(curl -fsSL 'https://download.eclipse.org/technology/epp/downloads/release/release.xml')"
+    local present_path
+    present_path="$(printf '%s' "${release_xml}" | grep -oP '(?<=<present>)[^<]+' | head -n 1)"
+
+    if [[ -z "${present_path}" ]]; then
+        log_err "Eclipse 최신 릴리스 정보를 조회하지 못했습니다."
+        return 1
+    fi
+
+    # 예: present_path="2026-12/R" -> release_name="2026-12-R"
+    local release_name="${present_path//\//-}"
+    local tar_name="eclipse-jee-${release_name}-linux-gtk-x86_64.tar.gz"
+    local download_url="https://www.eclipse.org/downloads/download.php?file=/technology/epp/downloads/release/${present_path}/${tar_name}&r=1"
+    local tmp_tar="/tmp/${tar_name}"
+
+    log_info "Eclipse JEE 최신 버전 감지: ${release_name}"
+    log_info "다운로드 중: ${download_url}"
+    curl -fSL "${download_url}" -o "${tmp_tar}"
+
+    sudo rm -rf /opt/eclipse
+    sudo tar -xzf "${tmp_tar}" -C /opt
+    rm -f "${tmp_tar}"
+
+    sudo ln -sfn /opt/eclipse/eclipse /usr/local/bin/eclipse
+
+    # 데스크톱 런처 생성
+    local desktop_file="${HOME}/.local/share/applications/eclipse-jee.desktop"
+    mkdir -p "$(dirname "${desktop_file}")"
+    cat > "${desktop_file}" <<EOF
+[Desktop Entry]
+Name=Eclipse IDE for Enterprise Java (${release_name})
+Type=Application
+Exec=/opt/eclipse/eclipse
+Terminal=false
+Icon=/opt/eclipse/icon.xpm
+Comment=Integrated Development Environment (JEE)
+NoDisplay=false
+Categories=Development;IDE;Java;
+Name[en]=Eclipse JEE
+EOF
+    chmod +x "${desktop_file}"
+    log_ok "Eclipse JEE (${release_name}) 설치 및 데스크톱 런처 생성 완료"
+}
+
+# ==============================================================================
+# 인자 파싱 및 실행 제어
+# ==============================================================================
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -a|--all)
+                SELECTED_MODULES=()
+                shift
+                ;;
+            -m|--modules)
+                if [[ $# -lt 2 ]]; then
+                    log_err "$1 옵션에는 모듈 목록이 필요합니다."
+                    exit 1
+                fi
+                IFS=',' read -r -a _mods <<< "$2"
+                for _m in "${_mods[@]}"; do
+                    if ! is_valid_module "${_m}"; then
+                        log_err "알 수 없는 모듈입니다: ${_m}"
+                        print_modules
+                        exit 1
+                    fi
+                    SELECTED_MODULES+=("${_m}")
+                done
+                shift 2
+                ;;
+            --skip)
+                if [[ $# -lt 2 ]]; then
+                    log_err "$1 옵션에는 제외할 모듈 목록이 필요합니다."
+                    exit 1
+                fi
+                IFS=',' read -r -a _skips <<< "$2"
+                for _s in "${_skips[@]}"; do
+                    if ! is_valid_module "${_s}"; then
+                        log_err "알 수 없는 모듈입니다: ${_s}"
+                        print_modules
+                        exit 1
+                    fi
+                    SKIP_MODULES+=("${_s}")
+                done
+                shift 2
+                ;;
+            --node-version)
+                if [[ $# -lt 2 ]]; then
+                    log_err "--node-version 값이 필요합니다."
+                    exit 1
+                fi
+                NODE_VERSION="$2"
+                shift 2
+                ;;
+            -l|--list)
+                print_modules
+                exit 0
+                ;;
+            -n|--dry-run)
+                DRY_RUN=true
+                shift
+                ;;
+            -y|--yes)
+                AUTO_YES=true
+                shift
+                ;;
+            -v|--version)
+                printf "%s %s\n" "${SCRIPT_NAME}" "${SCRIPT_VERSION}"
+                exit 0
+                ;;
+            -h|--help)
+                print_usage
+                exit 0
+                ;;
+            *)
+                log_err "알 수 없는 옵션입니다: $1"
+                print_usage
+                exit 1
+                ;;
+        esac
+    done
+}
+
+build_execution_plan() {
+    local plan=()
+    local mod
+
+    if [[ ${#SELECTED_MODULES[@]} -gt 0 ]]; then
+        for mod in "${SELECTED_MODULES[@]}"; do
+            if ! is_in_array "${mod}" "${SKIP_MODULES[@]+"${SKIP_MODULES[@]}"}"; then
+                plan+=("${mod}")
+            fi
+        done
+    else
+        for mod in "${ALL_MODULES[@]}"; do
+            if ! is_in_array "${mod}" "${SKIP_MODULES[@]+"${SKIP_MODULES[@]}"}"; then
+                plan+=("${mod}")
+            fi
+        done
+    fi
+
+    printf '%s\n' "${plan[@]}"
+}
+
+run_module() {
+    local mod="$1"
+    case "${mod}" in
+        base)           install_base ;;
+        jdk)            install_jdk ;;
+        fcitx5)         install_fcitx5 ;;
+        fonts)          install_fonts ;;
+        nvm)            install_nvm ;;
+        maven)          install_maven ;;
+        mariadb)        install_mariadb ;;
+        glab)           install_glab ;;
+        chrome)         install_chrome ;;
+        terminator)     install_terminator ;;
+        albert)         install_albert ;;
+        github-desktop) install_github_desktop ;;
+        dbeaver)        install_dbeaver ;;
+        arcmenu)        install_arcmenu ;;
+        dash-to-panel)  install_dash_to_panel ;;
+        tiling-shell)   install_tiling_shell ;;
+        antigravity)    install_antigravity ;;
+        eclipse)        install_eclipse ;;
+        *)
+            log_err "지원하지 않는 모듈: ${mod}"
+            return 1
+            ;;
+    esac
+}
+
+print_post_checklist() {
+    cat <<'EOF'
+
+==============================================================================
+[설치 완료 후 수동 작업 체크리스트]
+==============================================================================
+1. 로그아웃 후 재로그인 (또는 재부팅):
+   - fcitx5 한글 입력기, ArcMenu/Dash to Panel/Tiling Shell 확장, ~/.bashrc 환경변수(JAVA_HOME, MAVEN_HOME, nvm) 반영
+2. 한글 입력기 세부 설정:
+   - 'fcitx5-configtool' 실행 → Hangul 입력기 추가 및 한/영 전환 키 설정
+3. MariaDB 초기 보안 설정 (설치한 경우):
+   - 'sudo mariadb-secure-installation' 실행
+4. 계정 로그인 및 인증:
+   - Google Chrome, GitHub Desktop, Antigravity 로그인
+   - GitLab CLI 인증: 'glab auth login'
+   - SSH 키 생성 및 등록: 'ssh-keygen -t ed25519'
+==============================================================================
+EOF
+}
+
+main() {
+    parse_args "$@"
+
+    if [[ "${EUID}" -eq 0 ]]; then
+        log_err "root 계정이 아닌 일반 사용자 계정(sudo 권한 보유)으로 실행해 주세요."
+        exit 1
+    fi
+
+    if [[ ! -f /etc/os-release ]] || ! grep -qiE 'ubuntu|debian' /etc/os-release; then
+        log_warn "Ubuntu/Debian 계열 OS가 아닙니다. 일부 APT 패키지가 동작하지 않을 수 있습니다."
+    fi
+
+    mapfile -t EXEC_PLAN < <(build_execution_plan)
+    if [[ ${#EXEC_PLAN[@]} -eq 0 ]]; then
+        log_warn "실행할 모듈이 없습니다."
+        exit 0
+    fi
+
+    log_info "실행 대상 모듈 (${#EXEC_PLAN[@]}개): ${EXEC_PLAN[*]}"
+    if [[ "${DRY_RUN}" == true ]]; then
+        log_warn "Dry-Run 모드입니다. 실제 시스템 변경 없이 실행 계획만 출력합니다."
+    elif [[ "${AUTO_YES}" == false ]]; then
+        read -r -p "계속 진행하시겠습니까? [y/N]: " answer
+        if [[ ! "${answer}" =~ ^[Yy]$ ]]; then
+            log_info "사용자에 의해 취소되었습니다."
+            exit 0
+        fi
+    fi
+
+    if [[ "${DRY_RUN}" == false ]]; then
+        sudo -v
+    fi
+
+    local mod
+    for mod in "${EXEC_PLAN[@]}"; do
+        run_module "${mod}"
+    done
+
+    print_post_checklist
+    log_ok "${SCRIPT_NAME} 실행이 완료되었습니다."
+}
+
+main "$@"
