@@ -10,6 +10,12 @@
 custom-shell-script/
 ├── css-install
 ├── css-install.completion
+├── IDE/
+│   ├── README.md
+│   └── install-eclipse-x64/
+│       ├── install-eclipse-x64
+│       ├── install-eclipse-x64.completion
+│       └── README.md
 ├── ai-agent/
 │   ├── README.md
 │   ├── install-antigravity-x64/

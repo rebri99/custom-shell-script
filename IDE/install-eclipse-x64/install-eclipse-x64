@@ -1,0 +1,959 @@
+#!/usr/bin/env bash
+# =======================================
+# @author : hskim
+# @title : install eclipse ide (jee).
+# @license : Apache License 2.0
+# @since : 2026-12-11
+# @desc : support Linux (x86_64)
+#
+# [사용자 정보 및 사용법 (User Information & Usage)]
+# - 본 스크립트는 Eclipse 공식 패키지 저장소(eclipse.org)에서
+#   Linux x86_64용 Eclipse IDE for Enterprise Java and Web Developers (JEE) 버전 목록을 조회하고,
+#   사용자가 선택한 버전을 다운로드·SHA512 무결성 검증·설치/업그레이드합니다.
+# - 기존 버전이 설치되어 있는 경우, 워크스페이스·사용자 설정(~/.eclipse, ~/.p2) 및
+#   설치 디렉터리 내 사용자 설정(eclipse.ini의 -vm/-Xms/-Xmx/-javaagent, dropins/, 루트 JAR)을 보존하면서 버전만 업그레이드합니다.
+# - 설치 완료 후 ~/.local/share/applications/eclipse.desktop 아이콘 및 ~/.local/bin/eclipse 심볼릭 링크를 자동 생성합니다.
+# - 사용 예시:
+#     install-eclipse-x64                                     # 대화형 버전 목록에서 선택 설치/업그레이드 (기본: ~/.local/opt/eclipse)
+#     install-eclipse-x64 --version 2026                      # 2026으로 시작하는 버전만 필터링
+#     install-eclipse-x64 --version latest                    # 최신 버전만 조회
+#     install-eclipse-x64 --install-dir ~/apps/eclipse        # 사용자 지정 경로에 설치
+#     install-eclipse-x64 --unlimited                         # 전체 버전 목록 출력
+#     install-eclipse-x64 --dry-run                           # 실제 변경 없이 실행 예정 명령만 시뮬레이션
+#
+# [Bash 자동완성 파라미터 설명 (Bash Completion Parameter Description)]
+# - 자동완성 스크립트 경로: ~/.local/share/bash-completion/completions/install-eclipse-x64
+# - 적용 방법:
+#     1) 새 터미널 실행 시 자동 적용 (사용자 전용 bash-completion 경로)
+#     2) 현재 셸 즉시 적용: source ~/.local/share/bash-completion/completions/install-eclipse-x64
+# - 지원 자동완성 옵션:
+#     --version          : 버전 접두사(예: 2026, 2026-12) 또는 latest 후보 제안
+#     --install-dir      : 설치 대상 디렉터리 경로 자동완성
+#     --unlimited        : 목록 개수 제한 해제
+#     --dry-run          : 시뮬레이션 모드 활성화
+#     --help             : 도움말 출력
+# =======================================
+
+readonly SCRIPT_FILE_VERSION="2026.12.11.1"
+
+set -Eeuo pipefail
+
+FILENAME=$(basename "$0")
+
+##
+# 스크립트 사용 방법 및 오류 원인을 출력합니다.
+#
+# @param $1 {string} (오류 발생 시 원인 메시지)
+# @param $2 {string} (오류 발생 라인)
+#
+# @return (도움말 내용 출력)
+##
+help(){
+  if [ -n "${1:-}" ];
+  then
+    local indent=10
+    local formatl=" - %-"$indent"s: %s\n"
+    local formatr=" - %"$indent"s: %s\n"
+    echo
+    echo "================================================================================"
+    printf "$formatl" "filename" "$FILENAME"
+    printf "$formatl" "line" "${2:-}"
+    printf "$formatl" "callstack"
+    local idx=1
+    for func in "${FUNCNAME[@]:1}"
+    do
+      printf "$formatr" "["$idx"]" "$func"
+      ((idx++)) || true
+    done
+    printf "$formatl" "cause" "$1"
+    echo "================================================================================"
+  fi
+  echo
+  echo "사용법 (Usage): $FILENAME [옵션]"
+  echo ""
+  echo "[설명]"
+  echo "  Eclipse 공식 배포 저장소에서 사용 가능한 Eclipse IDE (JEE, Linux x86_64) 버전 목록을 조회하고,"
+  echo "  선택한 버전을 다운로드 및 SHA512 무결성 검증하여 지정된 경로에 설치/업그레이드합니다."
+  echo "  - 기본 설치 경로: \$HOME/.local/opt/eclipse (--install-dir 옵션으로 변경 가능)"
+  echo "  - 기존 버전 업그레이드 시 워크스페이스/사용자 설정(~/.eclipse) 및 eclipse.ini 사용자 옵션·dropins를 보존합니다."
+  echo "  - ~/.local/share/applications/eclipse.desktop 바로가기 및 ~/.local/bin/eclipse 심볼릭 링크를 생성합니다."
+  echo ""
+  echo "[옵션 (Options)]"
+  echo "  --version <버전|latest>  지정한 접두사와 일치하는 버전만 필터링합니다 (예: 2026, 2026-12, latest)."
+  echo "                           지정하지 않으면 최신 버전 목록을 출력합니다."
+  echo "  --install-dir <경로>     Eclipse를 설치할 대상 디렉터리 경로를 지정합니다."
+  echo "                           (미지정 시 기본값: \$HOME/.local/opt/eclipse)"
+  echo "  --unlimited              최대 5개 목록 제한을 해제하고 조건에 맞는 전체 목록을 출력합니다."
+  echo "  --dry-run                실제 다운로드 및 설치를 진행하지 않고 실행될 명령어만 출력합니다."
+  echo "  --help                   이 도움말을 출력하고 종료합니다."
+  echo ""
+  echo "[주의사항]"
+  echo "  단축 옵션(-v, -d, -h 등)은 지원하지 않으므로 반드시 Long 옵션을 사용하십시오."
+}
+
+# 전역 상태 변수 선언 (메인 스코프에서는 local 키워드를 일절 사용하지 않음)
+readonly ECLIPSE_RELEASE_INDEX_URL="https://www.eclipse.org/downloads/packages/release"
+readonly ECLIPSE_MIRROR_BASE_URL="https://www.eclipse.org/downloads/download.php?file=/technology/epp/downloads/release"
+readonly ECLIPSE_SHA512_BASE_URL="https://download.eclipse.org/technology/epp/downloads/release"
+readonly ECLIPSE_PACKAGE_SLUG="jee"
+readonly ECLIPSE_ARCH_SUFFIX="linux-gtk-x86_64"
+readonly DEFAULT_INSTALL_DIR="${HOME}/.local/opt/eclipse"
+readonly DESKTOP_FILE_PATH="${HOME}/.local/share/applications/eclipse.desktop"
+readonly LOCAL_BIN_LINK="${HOME}/.local/bin/eclipse"
+
+PLATFORM_OS=""
+PLATFORM_ARCH=""
+INSTALL_DIR="$DEFAULT_INSTALL_DIR"
+INSTALL_DIR_USER_SPECIFIED=false
+
+VERSION_INPUT=""
+UNLIMITED=false
+INSTALLED_VERSION=""
+SELECTED_VERSION=""
+SELECTED_FILENAME=""
+SELECTED_DOWNLOAD_URL=""
+SELECTED_SHA512_URL=""
+DRY_RUN=false
+
+DOWNLOADED_TEMP_DIR=""
+DOWNLOADED_TAR_FILE=""
+DOWNLOADED_SHA_FILE=""
+
+##
+# 대상 경로에 쓰기 권한이 필요한지 판별하여 필요 시 sudo로 명령을 실행합니다.
+#
+# @param $1 {string} 쓰기 권한을 확인할 대상 경로
+# @param $@ {array} 실행할 명령어 및 인자
+#
+# @return (명령 실행 결과 코드)
+##
+run_for_path() {
+  local target_path="$1"
+  shift
+  local check_path="$target_path"
+
+  while [ ! -e "$check_path" ] && [ "$check_path" != "/" ]; do
+    check_path="$(dirname "$check_path")"
+  done
+
+  if [ -w "$check_path" ] || [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    if ! command -v sudo >/dev/null 2>&1; then
+      help "대상 경로('$target_path')에 쓰기 권한이 없으며 'sudo'를 찾을 수 없습니다." "$LINENO"
+      exit 1
+    fi
+    sudo "$@"
+  fi
+}
+
+##
+# 현재 시스템의 운영체제(Linux) 및 CPU 아키텍처(x86_64)를 판별합니다.
+#
+# @param 없음
+#
+# @return (전역 변수 PLATFORM_OS, PLATFORM_ARCH 설정)
+##
+detect_platform() {
+  local os_type="${ECLIPSE_FORCE_OS:-$(uname -s)}"
+  local arch_type="${ECLIPSE_FORCE_ARCH:-$(uname -m)}"
+
+  case "$os_type" in
+    Linux|linux)
+      PLATFORM_OS="linux"
+      ;;
+    *)
+      help "지원하지 않는 운영체제입니다: $os_type (Linux만 지원)" "$LINENO"
+      exit 1
+      ;;
+  esac
+
+  case "$arch_type" in
+    x86_64|amd64|x64)
+      PLATFORM_ARCH="x86_64"
+      ;;
+    *)
+      help "지원하지 않는 CPU 아키텍처입니다: $arch_type (x86_64만 지원)" "$LINENO"
+      exit 1
+      ;;
+  esac
+}
+
+##
+# 사용자 입력 경로(~ 포함, 상대 경로)를 정규화된 절대 경로로 변환합니다.
+#
+# @param $1 {string} 입력 경로
+#
+# @return {string} 정규화된 절대 경로
+##
+normalize_path() {
+  local raw_path="$1"
+  if [ "$raw_path" = "~" ]; then
+    raw_path="$HOME"
+  elif [[ "$raw_path" == "~/"* ]]; then
+    raw_path="${HOME}/${raw_path#\~/}"
+  fi
+
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import os, sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$raw_path"
+  else
+    realpath -m "$raw_path"
+  fi
+}
+
+##
+# 정상 종료, 오류 발생, 또는 사용자 취소 시 임시 디렉터리를 안전하게 정리합니다.
+#
+# @param 없음
+#
+# @return (임시 디렉터리 제거)
+##
+cleanup_temp_files() {
+  local exit_code=$?
+  if [ -n "$DOWNLOADED_TEMP_DIR" ] && [ -d "$DOWNLOADED_TEMP_DIR" ]; then
+    rm -rf "$DOWNLOADED_TEMP_DIR"
+  fi
+  exit "$exit_code"
+}
+
+trap 'cleanup_temp_files' EXIT
+trap 'help "스크립트 실행 중 예기치 않은 오류가 발생했습니다." "$LINENO"' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+##
+# 지정된 설치 경로에 이미 설치된 Eclipse IDE 버전을 감지합니다.
+#
+# @param $1 {string} 설치 경로
+#
+# @return {string} 설치된 버전 문자열 (예: 2026-09, 미설치 시 빈 문자열)
+##
+detect_installed_eclipse() {
+  local dir="$1"
+  if [ ! -d "$dir" ]; then
+    return 0
+  fi
+
+  local marker_file="${dir}/.install-eclipse-version"
+  if [ -f "$marker_file" ]; then
+    local ver=""
+    ver="$(head -n 1 "$marker_file" | tr -d '[:space:]')"
+    if [ -n "$ver" ]; then
+      echo "$ver"
+      return 0
+    fi
+  fi
+
+  # 기존 수동 설치본 감지: org.eclipse.epp.package.jee.feature_* 디렉터리명에서 빌드 연월 추론
+  local feat=""
+  feat="$(find "${dir}/features" -maxdepth 1 -type d -name "org.eclipse.epp.package.jee.feature_*" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$feat" ]; then
+    local base=""
+    base="$(basename "$feat")"
+    if [[ "$base" =~ \.([0-9]{4})([0-9]{2})[0-9]{2}-[0-9]+$ ]]; then
+      echo "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}"
+      return 0
+    fi
+    echo "installed"
+    return 0
+  fi
+
+  if [ -x "${dir}/eclipse" ]; then
+    echo "installed"
+  fi
+}
+
+##
+# 전달된 버전 필터 조건(--version)의 유효성을 검증합니다.
+#
+# @param $1 {string} 사용자가 입력한 버전 접두사 또는 채널
+#
+# @return (유효하지 않은 경우 오류 메시지 출력 후 종료)
+##
+validate_version_input() {
+  local ver="$1"
+
+  if [ "$ver" = "latest" ]; then
+    return 0
+  fi
+
+  if [[ ! "$ver" =~ ^[0-9]{1,4}(-[0-9]{1,2})?$ ]]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] 잘못된 버전 형식입니다: '$ver'" >&2
+    echo "   - 버전은 연도 또는 연도-월 접두사(예: 2026, 2026-12) 또는 'latest'로 지정해야 합니다." >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+}
+
+##
+# Eclipse 공식 릴리스 페이지에서 사용 가능한 JEE 버전 목록을 수집하고
+# --version 접두사 및 --unlimited 조건에 맞게 정렬된 목록을 반환합니다.
+#
+# @param $1 {string} 필터링할 버전 접두사 또는 latest (빈 문자열이면 전체)
+# @param $2 {string} 현재 설치된 버전 (미설치 시 빈 문자열)
+# @param $3 {string} 목록 개수 제한 해제 여부 ("true" 또는 "false")
+#
+# @return {string} "ITEM|버전|is_latest|is_installed|파일명|다운로드URL|SHA512URL" 및 "OMISSION|안내"
+##
+fetch_available_versions() {
+  local filter_ver="${1:-}"
+  local installed_ver="${2:-}"
+  local unlimited="${3:-false}"
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    help "원격 버전 목록 조회 및 파싱을 위해 'python3'가 시스템에 필요합니다." "$LINENO"
+    exit 1
+  fi
+
+  python3 - "$filter_ver" "$installed_ver" "$unlimited" "$ECLIPSE_RELEASE_INDEX_URL" "$ECLIPSE_MIRROR_BASE_URL" "$ECLIPSE_SHA512_BASE_URL" "$ECLIPSE_PACKAGE_SLUG" "$ECLIPSE_ARCH_SUFFIX" <<'PY'
+import re
+import sys
+import urllib.request
+
+filter_ver = sys.argv[1].strip()
+installed_ver = sys.argv[2].strip()
+unlimited = (sys.argv[3].strip().lower() == "true")
+index_url = sys.argv[4].strip()
+mirror_base = sys.argv[5].strip()
+sha_base = sys.argv[6].strip()
+pkg_slug = sys.argv[7].strip()
+arch_suffix = sys.argv[8].strip()
+
+req = urllib.request.Request(index_url, headers={"User-Agent": "install-eclipse-x64/1.0"})
+with urllib.request.urlopen(req, timeout=15) as resp:
+    html = resp.read().decode("utf-8", errors="replace")
+
+releases = sorted(
+    set(re.findall(r"/downloads/packages/release/([0-9]{4}-[0-9]{2})/r\b", html, flags=re.IGNORECASE)),
+    reverse=True,
+)
+
+if not releases:
+    sys.exit(0)
+
+latest_ver = releases[0]
+
+if filter_ver == "latest":
+    matched = [latest_ver]
+elif filter_ver:
+    matched = [v for v in releases if v.startswith(filter_ver)]
+else:
+    matched = releases
+
+if not matched:
+    sys.exit(0)
+
+limit = None if unlimited else 5
+selected = matched if limit is None else matched[:limit]
+
+for v in selected:
+    is_lat = "1" if v == latest_ver else "0"
+    is_inst = "1" if (installed_ver and v == installed_ver) else "0"
+    filename = f"eclipse-{pkg_slug}-{v}-R-{arch_suffix}.tar.gz"
+    dl_url = f"{mirror_base}/{v}/R/{filename}&r=1"
+    sha_url = f"{sha_base}/{v}/R/{filename}.sha512"
+    print(f"ITEM|{v}|{is_lat}|{is_inst}|{filename}|{dl_url}|{sha_url}")
+
+if not unlimited and len(matched) > len(selected):
+    omitted = len(matched) - len(selected)
+    print(f"OMISSION|... ({omitted}개 이전 버전 생략: --unlimited 또는 --version 옵션으로 확인 가능)")
+PY
+}
+
+##
+# Eclipse 공식 아카이브(.tar.gz) 및 .sha512 체크섬을 다운로드하고 무결성을 검증합니다.
+#
+# @param $1 {string} 선택된 버전 문자열
+# @param $2 {string} 저장할 tar.gz 파일 경로
+# @param $3 {string} 저장할 sha512 파일 경로
+#
+# @return (다운로드 및 검증 결과 출력)
+##
+download_eclipse_archive() {
+  local version="$1"
+  local tar_path="$2"
+  local sha_path="$3"
+
+  echo ">> Eclipse IDE (JEE) 아카이브 다운로드 준비..."
+  echo "   - 대상 버전 : ${version}-R (${ECLIPSE_ARCH_SUFFIX})"
+  echo "   - 파일명    : ${SELECTED_FILENAME}"
+  echo "   - 다운로드  : ${SELECTED_DOWNLOAD_URL}"
+  echo "   - 체크섬    : ${SELECTED_SHA512_URL}"
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] curl -fSL --progress-bar \"$SELECTED_DOWNLOAD_URL\" -o \"$tar_path\""
+    echo "[DRY-RUN] curl -fsSL \"$SELECTED_SHA512_URL\" -o \"$sha_path\""
+    echo "[DRY-RUN] sha512sum 무결성 검증"
+    return 0
+  fi
+
+  if ! curl -fSL --progress-bar "$SELECTED_DOWNLOAD_URL" -o "$tar_path"; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] Eclipse IDE 아카이브 다운로드에 실패하였습니다." >&2
+    echo "   - 시도 URL: $SELECTED_DOWNLOAD_URL" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  if [ ! -s "$tar_path" ]; then
+    echo "❌ [오류] 다운로드된 파일이 비어 있습니다 (0 Byte) -> '$tar_path'" >&2
+    exit 1
+  fi
+
+  if ! curl -fsSL "$SELECTED_SHA512_URL" -o "$sha_path"; then
+    echo "❌ [오류] SHA512 체크섬 파일 다운로드에 실패하였습니다 -> '$SELECTED_SHA512_URL'" >&2
+    exit 1
+  fi
+
+  local expected_sha=""
+  local actual_sha=""
+  expected_sha="$(awk '{print $1}' "$sha_path" | head -n 1 | tr -d '[:space:]')"
+  actual_sha="$(sha512sum "$tar_path" | awk '{print $1}')"
+
+  if [ -z "$expected_sha" ] || [ "$expected_sha" != "$actual_sha" ]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] SHA512 무결성 검증에 실패하였습니다." >&2
+    echo "   - 기대값: $expected_sha" >&2
+    echo "   - 실제값: $actual_sha" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  echo ">> 다운로드 및 SHA512 무결성 검증 완료."
+}
+
+##
+# 설치 또는 업그레이드 시작 전 사용자에게 주요 주의사항을 안내합니다.
+#
+# @param $1 {string} 설치 대상 경로
+#
+# @return (주의사항 안내 출력)
+##
+print_pre_install_notice() {
+  local target_dir="$1"
+
+  echo ""
+  echo "================================================================================"
+  echo " ⚠️  [설치/업그레이드 전 주의사항]"
+  echo "--------------------------------------------------------------------------------"
+  echo "  1. 워크스페이스 위치 확인"
+  echo "     - Project Explorer 프로젝트 목록과 설정은 워크스페이스(.metadata)에 저장됩니다."
+  echo "     - 워크스페이스가 설치 경로(${target_dir}) 바깥에 있어야 보존됩니다."
+  echo "       (설치 경로 내부에 둔 경우 교체 시 함께 삭제됩니다.)"
+  echo "  2. 추가 설치 플러그인 안내"
+  echo "     - eclipse.ini(-vm/-Xms/-Xmx/-javaagent), dropins/, 루트 JAR는 자동 이관됩니다."
+  echo "     - Marketplace/Install New Software로 설치한 플러그인은 재설치가 필요할 수 있습니다."
+  echo "  3. 백업 및 실행 종료 권장"
+  echo "     - 구버전 복귀가 필요할 수 있으므로 워크스페이스 .metadata 백업을 권장합니다."
+  echo "     - 현재 실행 중인 Eclipse가 있다면 먼저 종료한 후 진행하십시오."
+  echo "================================================================================"
+}
+
+##
+# 원격 저장소에서 버전 목록을 조회하여 출력하고, 사용자가 선택한 버전을 다운로드합니다.
+#
+# @param 없음
+#
+# @return (전역 변수 SELECTED_* 및 DOWNLOADED_* 확정)
+##
+resolve_install_source() {
+  INSTALLED_VERSION="$(detect_installed_eclipse "$INSTALL_DIR")"
+  if [ -n "$INSTALLED_VERSION" ]; then
+    echo ">> 설치 대상 경로: ${INSTALL_DIR} (현재 설치 버전: ${INSTALLED_VERSION})"
+  else
+    echo ">> 설치 대상 경로: ${INSTALL_DIR} (현재 상태: 미설치)"
+  fi
+
+  if [ -n "$VERSION_INPUT" ]; then
+    validate_version_input "$VERSION_INPUT"
+    echo ">> Eclipse 공식 저장소에서 '${VERSION_INPUT}' 조건에 해당하는 [JEE / ${ECLIPSE_ARCH_SUFFIX}] 버전 목록을 조회합니다..."
+  else
+    echo ">> Eclipse 공식 저장소에서 다운로드 가능한 [JEE / ${ECLIPSE_ARCH_SUFFIX}] 버전 목록을 조회합니다..."
+  fi
+
+  local raw_list=""
+  if ! raw_list="$(fetch_available_versions "$VERSION_INPUT" "$INSTALLED_VERSION" "$UNLIMITED")"; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] Eclipse 공식 저장소에서 버전 목록을 가져오는 중 오류가 발생했습니다." >&2
+    echo "   - 네트워크 연결 상태를 확인하십시오." >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  local entries=()
+  local line=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && entries+=( "$line" )
+  done <<< "$raw_list"
+
+  if [ "${#entries[@]}" -eq 0 ]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    if [ -n "$VERSION_INPUT" ]; then
+      echo "❌ [오류] 요청하신 조건('${VERSION_INPUT}')에 해당하는 Eclipse IDE (JEE) 버전을 찾을 수 없습니다." >&2
+      echo "   - 입력한 버전 접두사가 올바른지 확인하거나, '--version' 옵션 없이 실행하여 목록을 확인하십시오." >&2
+    else
+      echo "❌ [오류] 다운로드 가능한 Eclipse IDE (JEE) 버전 목록을 찾을 수 없습니다." >&2
+    fi
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  echo ""
+  echo "================================================================================"
+  if [ -n "$VERSION_INPUT" ]; then
+    echo " 📋 Eclipse IDE (JEE) 다운로드 가능 버전 목록 [${ECLIPSE_ARCH_SUFFIX}] (필터: ${VERSION_INPUT})"
+  else
+    echo " 📋 Eclipse IDE (JEE) 다운로드 가능 버전 목록 [${ECLIPSE_ARCH_SUFFIX}]"
+  fi
+  echo "--------------------------------------------------------------------------------"
+  printf "  %-6s  %-16s  %-24s\n" "[번호]" "버전 (Release)" "상태 (Status)"
+  echo "--------------------------------------------------------------------------------"
+
+  local selectable_versions=()
+  local selectable_filenames=()
+  local selectable_urls=()
+  local selectable_shas=()
+  local idx=1
+  local entry type rest ver_str is_latest is_installed pkg_file dl_url sha_url tags=() status_str
+  for entry in "${entries[@]}"; do
+    IFS='|' read -r type rest <<< "$entry"
+    if [ "$type" = "ITEM" ]; then
+      IFS='|' read -r ver_str is_latest is_installed pkg_file dl_url sha_url <<< "$rest"
+      selectable_versions+=( "$ver_str" )
+      selectable_filenames+=( "$pkg_file" )
+      selectable_urls+=( "$dl_url" )
+      selectable_shas+=( "$sha_url" )
+      tags=()
+      [ "$is_latest" = "1" ] && tags+=( "latest" )
+      [ "$is_installed" = "1" ] && tags+=( "installed" )
+      if [ "${#tags[@]}" -gt 0 ]; then
+        status_str="$(IFS=', '; echo "${tags[*]}")"
+      else
+        status_str="-"
+      fi
+      printf "  [%4d]  %-16s  %-24s\n" "$idx" "${ver_str}-R" "$status_str"
+      ((idx++)) || true
+    elif [ "$type" = "OMISSION" ]; then
+      printf "          %s\n" "$rest"
+    fi
+  done
+  echo "================================================================================"
+
+  local total="${#selectable_versions[@]}"
+  if [ "$total" -eq 0 ]; then
+    echo "❌ [오류] 선택 가능한 버전 항목이 없습니다." >&2
+    exit 1
+  fi
+
+  local choice=""
+  while true; do
+    printf "설치할 버전의 번호를 선택하세요 [1-%d] (종료: Enter): " "$total"
+    if ! IFS= read -r choice; then
+      echo ""
+      echo ">> 입력이 종료되어 설치를 취소합니다."
+      exit 0
+    fi
+
+    choice="$(echo "$choice" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+
+    if [[ -z "$choice" ]]; then
+      echo ">> 사용자 요청에 의해 설치를 종료합니다."
+      exit 0
+    fi
+
+    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= total )); then
+      local sel_idx=$((choice - 1))
+      SELECTED_VERSION="${selectable_versions[$sel_idx]}"
+      SELECTED_FILENAME="${selectable_filenames[$sel_idx]}"
+      SELECTED_DOWNLOAD_URL="${selectable_urls[$sel_idx]}"
+      SELECTED_SHA512_URL="${selectable_shas[$sel_idx]}"
+      break
+    fi
+
+    echo "❗ 잘못된 선택입니다. 1부터 ${total} 사이의 번호를 입력하거나 Enter를 눌러 종료하십시오."
+  done
+
+  echo ""
+  echo ">> [선택 완료] Eclipse IDE (JEE) ${SELECTED_VERSION}-R (${ECLIPSE_ARCH_SUFFIX}) 설치를 진행합니다."
+
+  print_pre_install_notice "$INSTALL_DIR"
+
+  if [ "$DRY_RUN" = false ]; then
+    local confirm=""
+    while true; do
+      printf "주의사항을 확인하셨습니까? 계속 진행하시겠습니까? [Y/n]: "
+      if ! IFS= read -r confirm; then
+        echo ""
+        echo ">> 입력이 종료되어 설치를 취소합니다."
+        exit 0
+      fi
+      confirm="$(echo "$confirm" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+      case "$confirm" in
+        ""|[yY]|[yY][eE][sS])
+          break
+          ;;
+        [nN]|[nN][oO])
+          echo ">> 사용자 요청에 의해 설치를 취소합니다."
+          exit 0
+          ;;
+        *)
+          echo "❗ 'y' 또는 'n'을 입력하십시오. (기본값: Y)"
+          ;;
+      esac
+    done
+  fi
+
+  if ! command -v curl >/dev/null 2>&1; then
+    help "아카이브 다운로드를 위해 'curl' 바이너리가 시스템에 필요합니다." "$LINENO"
+    exit 1
+  fi
+
+  if [ "$DRY_RUN" = true ]; then
+    DOWNLOADED_TAR_FILE="/tmp/${SELECTED_FILENAME}"
+    DOWNLOADED_SHA_FILE="/tmp/${SELECTED_FILENAME}.sha512"
+    download_eclipse_archive "$SELECTED_VERSION" "$DOWNLOADED_TAR_FILE" "$DOWNLOADED_SHA_FILE"
+    return 0
+  fi
+
+  DOWNLOADED_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/eclipse_dl_XXXXXX")"
+  DOWNLOADED_TAR_FILE="${DOWNLOADED_TEMP_DIR}/${SELECTED_FILENAME}"
+  DOWNLOADED_SHA_FILE="${DOWNLOADED_TEMP_DIR}/${SELECTED_FILENAME}.sha512"
+
+  download_eclipse_archive "$SELECTED_VERSION" "$DOWNLOADED_TAR_FILE" "$DOWNLOADED_SHA_FILE"
+}
+
+##
+# 기존 eclipse.ini의 사용자 설정(-vm, -Xms, -Xmx, -javaagent, 커스텀 -D 옵션)을
+# 새 버전의 eclipse.ini에 안전하게 병합합니다.
+#
+# @param $1 {string} 기존 eclipse.ini 경로
+# @param $2 {string} 새 버전 eclipse.ini 경로 (결과가 이 파일에 덮어써짐)
+#
+# @return (병합 완료)
+##
+merge_eclipse_ini() {
+  local old_ini="$1"
+  local new_ini="$2"
+
+  python3 - "$old_ini" "$new_ini" <<'PY'
+import sys
+
+old_path = sys.argv[1]
+new_path = sys.argv[2]
+
+def read_lines(path):
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        return [line.rstrip("\r\n") for line in f]
+
+old_lines = read_lines(old_path)
+new_lines = read_lines(new_path)
+
+def split_sections(lines):
+    if "-vmargs" in lines:
+        idx = lines.index("-vmargs")
+        return lines[:idx], lines[idx + 1:]
+    return lines, []
+
+old_pre, old_vmargs = split_sections(old_lines)
+new_pre, new_vmargs = split_sections(new_lines)
+
+# 1. -vm 옵션 추출 (pre 섹션)
+old_vm_val = None
+for i, line in enumerate(old_pre):
+    if line.strip() == "-vm" and i + 1 < len(old_pre):
+        old_vm_val = old_pre[i + 1].strip()
+        break
+
+if old_vm_val:
+    # 기존 new_pre에 -vm이 있으면 값 교체, 없으면 -vmargs 직전(new_pre 끝)에 삽입
+    if "-vm" in new_pre:
+        idx = new_pre.index("-vm")
+        if idx + 1 < len(new_pre):
+            new_pre[idx + 1] = old_vm_val
+    else:
+        new_pre.extend(["-vm", old_vm_val])
+
+# 2. -vmargs 섹션 사용자 옵션 병합
+#    -Xms / -Xmx는 기존 값으로 대체, -javaagent / -XX / -D 등 사용자 추가 옵션은 중복 없이 추가
+old_xms = next((l for l in old_vmargs if l.startswith("-Xms")), None)
+old_xmx = next((l for l in old_vmargs if l.startswith("-Xmx")), None)
+
+merged_vmargs = []
+for line in new_vmargs:
+    if line.startswith("-Xms") and old_xms:
+        merged_vmargs.append(old_xms)
+    elif line.startswith("-Xmx") and old_xmx:
+        merged_vmargs.append(old_xmx)
+    else:
+        merged_vmargs.append(line)
+
+if old_xms and not any(l.startswith("-Xms") for l in merged_vmargs):
+    merged_vmargs.append(old_xms)
+if old_xmx and not any(l.startswith("-Xmx") for l in merged_vmargs):
+    merged_vmargs.append(old_xmx)
+
+existing_set = set(merged_vmargs)
+for line in old_vmargs:
+    s = line.strip()
+    if not s or s.startswith("-Xms") or s.startswith("-Xmx"):
+        continue
+    if s.startswith(("-javaagent:", "-D", "-XX:", "--add-opens", "--add-exports")):
+        if s not in existing_set:
+            merged_vmargs.append(s)
+            existing_set.add(s)
+
+result = new_pre + ["-vmargs"] + merged_vmargs
+with open(new_path, "w", encoding="utf-8") as f:
+    f.write("\n".join(result) + "\n")
+PY
+}
+
+##
+# Eclipse 아카이브를 스테이징 디렉터리에 압축 해제하고,
+# 기존 설치본이 있는 경우 사용자 설정을 이관한 뒤 안전하게 교체 설치합니다.
+#
+# @param $1 {string} 다운로드된 tar.gz 경로
+# @param $2 {string} 최종 설치 경로
+# @param $3 {string} 설치할 버전 문자열
+#
+# @return (설치 진행 상태 출력)
+##
+install_eclipse() {
+  local tar_path="$1"
+  local target_dir="$2"
+  local target_version="$3"
+  local parent_dir
+  parent_dir="$(dirname "$target_dir")"
+
+  echo ">> [1/2] Eclipse IDE ${target_version}-R 압축 해제 및 설치 진행 중..."
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] 실행 중인 Eclipse 프로세스 여부 확인 ($target_dir/eclipse)"
+    echo "[DRY-RUN] mkdir -p \"$parent_dir\""
+    echo "[DRY-RUN] tar -xzf \"$tar_path\" -C <staging_dir> --strip-components=1"
+    if [ -d "$target_dir" ]; then
+      echo "[DRY-RUN] 기존 설치본 감지됨 -> eclipse.ini 사용자 옵션(-vm/-Xms/-Xmx/-javaagent 등), dropins/, 루트 JAR 이관 및 기존 eclipse.ini 백업"
+      echo "[DRY-RUN] 기존 디렉터리를 백업 이동 후 스테이징 디렉터리로 교체 -> $target_dir"
+    else
+      echo "[DRY-RUN] 스테이징 디렉터리를 설치 경로로 배치 -> $target_dir"
+    fi
+    echo "[DRY-RUN] echo \"$target_version\" > \"$target_dir/.install-eclipse-version\""
+    return 0
+  fi
+
+  if [ ! -f "$tar_path" ]; then
+    help "설치할 Eclipse 아카이브를 찾을 수 없습니다 -> '$tar_path'" "$LINENO"
+    exit 1
+  fi
+
+  # 실행 중인 대상 Eclipse 프로세스 확인
+  if [ -x "${target_dir}/eclipse" ] && pgrep -f "^${target_dir}/eclipse" >/dev/null 2>&1; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] 현재 '${target_dir}/eclipse'가 실행 중입니다." >&2
+    echo "   - 설정 손상을 방지하기 위해 실행 중인 Eclipse를 먼저 종료한 후 다시 시도하십시오." >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  run_for_path "$target_dir" mkdir -p "$parent_dir"
+
+  local staging_dir="${DOWNLOADED_TEMP_DIR}/eclipse_staging"
+  mkdir -p "$staging_dir"
+  tar -xzf "$tar_path" -C "$staging_dir" --strip-components=1
+
+  if [ ! -x "${staging_dir}/eclipse" ]; then
+    help "압축 해제된 아카이브에서 'eclipse' 실행 바이너리를 찾을 수 없습니다." "$LINENO"
+    exit 1
+  fi
+
+  # 기존 설치가 존재하는 경우 설정 이관
+  if [ -d "$target_dir" ]; then
+    echo ">> 기존 설치본 설정을 보존하며 업그레이드를 준비합니다..."
+    local ts
+    ts="$(date +%Y%m%d_%H%M%S)"
+
+    if [ -f "${target_dir}/eclipse.ini" ] && [ -f "${staging_dir}/eclipse.ini" ]; then
+      cp "${target_dir}/eclipse.ini" "${staging_dir}/eclipse.ini.bak.${ts}"
+      merge_eclipse_ini "${target_dir}/eclipse.ini" "${staging_dir}/eclipse.ini"
+      echo "   - eclipse.ini 사용자 설정 병합 완료 (원본 백업: eclipse.ini.bak.${ts})"
+    fi
+
+    if [ -d "${target_dir}/dropins" ]; then
+      local dropin_count
+      dropin_count="$(find "${target_dir}/dropins" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l)"
+      if [ "$dropin_count" -gt 0 ]; then
+        mkdir -p "${staging_dir}/dropins"
+        cp -a "${target_dir}/dropins/." "${staging_dir}/dropins/"
+        echo "   - dropins/ 사용자 플러그인 ${dropin_count}개 항목 이관 완료"
+      fi
+    fi
+
+    # 설치 루트에 배치된 사용자 에이전트 JAR(예: lombok.jar) 보존
+    local jar_file=""
+    for jar_file in "${target_dir}"/*.jar; do
+      [ -e "$jar_file" ] || continue
+      local jar_name
+      jar_name="$(basename "$jar_file")"
+      if [ ! -e "${staging_dir}/${jar_name}" ]; then
+        cp -a "$jar_file" "${staging_dir}/${jar_name}"
+        echo "   - 루트 JAR 파일 보존: ${jar_name}"
+      fi
+    done
+
+    local backup_dir="${target_dir}.old.$$"
+    run_for_path "$target_dir" mv "$target_dir" "$backup_dir"
+    if ! run_for_path "$target_dir" mv "$staging_dir" "$target_dir"; then
+      run_for_path "$target_dir" mv "$backup_dir" "$target_dir" || true
+      help "새 버전 배치 중 오류가 발생하여 기존 설치본으로 복구했습니다." "$LINENO"
+      exit 1
+    fi
+    run_for_path "$target_dir" rm -rf "$backup_dir"
+  else
+    run_for_path "$target_dir" mv "$staging_dir" "$target_dir"
+  fi
+
+  printf '%s\n' "$target_version" | run_for_path "$target_dir" tee "${target_dir}/.install-eclipse-version" >/dev/null
+  echo ">> 파일 배치 및 설정 이관 완료: ${target_dir}"
+}
+
+##
+# 데스크톱 아이콘(.desktop) 및 CLI 심볼릭 링크를 구성합니다.
+#
+# @param $1 {string} Eclipse 설치 경로
+#
+# @return (설정 완료 상태 메시지 출력)
+##
+configure_eclipse_env() {
+  local target_dir="$1"
+  local exec_bin="${target_dir}/eclipse"
+  local icon_file="${target_dir}/icon.xpm"
+
+  echo ">> [2/2] 데스크톱 아이콘(.desktop) 및 CLI 심볼릭 링크 구성 중..."
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] mkdir -p \"$(dirname "$DESKTOP_FILE_PATH")\""
+    echo "[DRY-RUN] cat <<EOF > \"$DESKTOP_FILE_PATH\" (Exec=${exec_bin} %U, Icon=${icon_file})"
+    echo "[DRY-RUN] update-desktop-database \"$(dirname "$DESKTOP_FILE_PATH")\""
+    echo "[DRY-RUN] mkdir -p \"$(dirname "$LOCAL_BIN_LINK")\""
+    echo "[DRY-RUN] ln -sf \"$exec_bin\" \"$LOCAL_BIN_LINK\""
+    return 0
+  fi
+
+  mkdir -p "$(dirname "$DESKTOP_FILE_PATH")"
+  cat <<EOF > "$DESKTOP_FILE_PATH"
+[Desktop Entry]
+Name=Eclipse IDE (JEE)
+Comment=Eclipse IDE for Enterprise Java and Web Developers
+Exec=${exec_bin} %U
+Icon=${icon_file}
+Terminal=false
+Type=Application
+Categories=Development;IDE;Java;
+StartupWMClass=Eclipse
+EOF
+
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$(dirname "$DESKTOP_FILE_PATH")" >/dev/null 2>&1 || true
+  fi
+
+  mkdir -p "$(dirname "$LOCAL_BIN_LINK")"
+  ln -sf "$exec_bin" "$LOCAL_BIN_LINK"
+
+  echo ">> 데스크톱 바로가기 등록 완료: ${DESKTOP_FILE_PATH}"
+  echo ">> CLI 심볼릭 링크 등록 완료: ${LOCAL_BIN_LINK} -> ${exec_bin}"
+}
+
+##
+# 스크립트 실행의 메인 진입점입니다.
+#
+# @param $@ {array} 명령줄 인자 배열
+#
+# @return (없음)
+##
+main() {
+  detect_platform
+
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --version)
+        if [[ -z "${2:-}" || "$2" == --* ]]; then
+          echo "" >&2
+          echo "================================================================================" >&2
+          echo "❌ [오류] '--version' 옵션에는 버전 접두사 또는 'latest'를 지정해야 합니다." >&2
+          echo "   - 예: --version 2026, --version 2026-12, --version latest" >&2
+          echo "================================================================================" >&2
+          exit 1
+        fi
+        VERSION_INPUT="$2"
+        shift 2
+        ;;
+      --install-dir)
+        if [[ -z "${2:-}" || "$2" == --* ]]; then
+          echo "" >&2
+          echo "================================================================================" >&2
+          echo "❌ [오류] '--install-dir' 옵션에는 설치 경로를 지정해야 합니다." >&2
+          echo "   - 예: --install-dir ~/.local/opt/eclipse" >&2
+          echo "================================================================================" >&2
+          exit 1
+        fi
+        INSTALL_DIR="$(normalize_path "$2")"
+        INSTALL_DIR_USER_SPECIFIED=true
+        shift 2
+        ;;
+      --unlimited)
+        UNLIMITED=true
+        shift 1
+        ;;
+      --dry-run)
+        DRY_RUN=true
+        shift 1
+        ;;
+      --help)
+        help "" ""
+        exit 0
+        ;;
+      -*)
+        help "지원하지 않는 옵션입니다 (단축 옵션은 지원하지 않습니다) -> $1" "$LINENO"
+        exit 1
+        ;;
+      *)
+        help "잘못된 파라미터 형식입니다 -> $1" "$LINENO"
+        exit 1
+        ;;
+    esac
+  done
+
+  resolve_install_source
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "================================================================================"
+    echo " [DRY-RUN MODE] 실제 시스템은 변경되지 않으며, 실행될 명령어만 출력됩니다."
+    echo "================================================================================"
+  fi
+
+  install_eclipse "$DOWNLOADED_TAR_FILE" "$INSTALL_DIR" "$SELECTED_VERSION"
+  configure_eclipse_env "$INSTALL_DIR"
+
+  echo "================================================================================"
+  echo "🎉 [SUCCESS] Eclipse IDE (JEE) ${SELECTED_VERSION}-R 설치 및 환경 구성이 완료되었습니다."
+  if [ "$INSTALL_DIR_USER_SPECIFIED" = true ]; then
+    echo "   - 설치 경로      : ${INSTALL_DIR} (사용자 지정)"
+  else
+    echo "   - 설치 경로      : ${INSTALL_DIR} (기본 경로)"
+  fi
+  echo "   - 실행 파일      : ${INSTALL_DIR}/eclipse"
+  echo "   - CLI 명령어     : ${LOCAL_BIN_LINK}"
+  echo "   - 데스크톱 아이콘: ${DESKTOP_FILE_PATH}"
+  echo "   - 사용자 설정    : 워크스페이스 및 ~/.eclipse, ~/.p2 설정 유지"
+  echo "================================================================================"
+}
+
+main "$@"
+exit 0

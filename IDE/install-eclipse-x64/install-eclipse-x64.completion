@@ -1,0 +1,40 @@
+# bash completion for install-eclipse-x64
+
+_install_eclipse_x64() {
+  local cur prev words cword
+  if declare -F _init_completion >/dev/null 2>&1; then
+    _init_completion -n : || return
+  else
+    COMPREPLY=()
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]:-}"
+  fi
+
+  local opts="--version --install-dir --unlimited --dry-run --help"
+
+  case "$prev" in
+    --version)
+      local current_year
+      current_year="$(date +%Y)"
+      COMPREPLY=( $(compgen -W "latest ${current_year} $((current_year - 1))" -- "$cur") )
+      return 0
+      ;;
+    --install-dir)
+      if declare -F _filedir >/dev/null 2>&1; then
+        _filedir -d
+      else
+        COMPREPLY=( $(compgen -d -- "$cur") )
+      fi
+      return 0
+      ;;
+  esac
+
+  if [[ "$cur" == -* ]]; then
+    COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+    return 0
+  fi
+
+  COMPREPLY=( $(compgen -W "$opts" -- "$cur") )
+}
+
+complete -F _install_eclipse_x64 install-eclipse-x64
