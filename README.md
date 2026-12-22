@@ -10,6 +10,16 @@
 custom-shell-script/
 ├── css-install
 ├── css-install.completion
+├── ai-agent/
+│   ├── README.md
+│   ├── install-antigravity-x64/
+│   │   ├── install-antigravity-x64
+│   │   ├── install-antigravity-x64.completion
+│   │   └── README.md
+│   └── install-claude-code/
+│       ├── install-claude-code
+│       ├── install-claude-code.completion
+│       └── README.md
 ├── env/
 │   └── dev-env-setup/
 │       ├── dev-env-setup

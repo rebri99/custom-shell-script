@@ -1,0 +1,798 @@
+#!/usr/bin/env bash
+# =======================================
+# @author : hskim
+# @title : install claude desktop.
+# @license : Apache License 2.0
+# @since : 2026-12-07
+# @desc : support Debian, Ubuntu (x86_64/amd64, arm64)
+#
+# [사용자 정보 및 사용법 (User Information & Usage)]
+# - 본 스크립트는 Anthropic 공식 APT 저장소(downloads.claude.ai/claude-desktop/apt/stable)에서
+#   Linux용 Claude Desktop(GUI) 공식 패키지(.deb) 목록을 조회·다운로드·무결성(SHA256) 검증한 뒤
+#   공식 APT 저장소 등록 및 패키지 설치/업데이트를 수행합니다.
+# - 기존 Claude Desktop 사용자 설정($HOME/.config/Claude 등)은 보존되며 패키지 버전만 교체됩니다.
+# - 설치 완료 후 애플리케이션 런처 또는 터미널에서 `claude-desktop` 명령으로 실행할 수 있습니다.
+# - 사용 예시:
+#     install-claude-code                                  # 대화형 버전 목록에서 선택 설치/업데이트
+#     install-claude-code --version latest                 # 최신(latest) 버전 기준 조회
+#     install-claude-code --version 18 --version-matched   # 18.x 버전군만 필터링
+#     install-claude-code --dry-run                        # 실제 변경 없이 실행 명령만 시뮬레이션
+#
+# [Bash 자동완성 파라미터 설명 (Bash Completion Parameter Description)]
+# - 자동완성 스크립트 경로: ~/.local/share/bash-completion/completions/install-claude-code
+# - 적용 방법:
+#     1) 새 터미널 실행 시 자동 적용 (사용자 전용 bash-completion 경로)
+#     2) 현재 셸 즉시 적용: source ~/.local/share/bash-completion/completions/install-claude-code
+# - 지원 자동완성 옵션:
+#     --version          : 버전 또는 채널(latest) 입력 시 후보 제안
+#     --version-matched  : --version 접두사 일치 필터링 활성화
+#     --unlimited        : 목록 개수 제한 해제
+#     --dry-run          : 시뮬레이션 모드 활성화
+#     --help             : 도움말 출력
+# =======================================
+
+readonly SCRIPT_FILE_VERSION="2026.12.07.1"
+
+set -Eeuo pipefail
+
+FILENAME=$(basename "$0")
+
+##
+# 스크립트 사용 방법 및 오류 원인을 출력합니다.
+#
+# @param $1 {string} (오류 발생 시 원인 메시지)
+# @param $2 {string} (오류 발생 라인)
+#
+# @return (도움말 내용 출력)
+##
+help(){
+  if [ -n "${1:-}" ];
+  then
+    local indent=10
+    local formatl=" - %-"$indent"s: %s\n"
+    local formatr=" - %"$indent"s: %s\n"
+    echo
+    echo "================================================================================"
+    printf "$formatl" "filename" "$FILENAME"
+    printf "$formatl" "line" "${2:-}"
+    printf "$formatl" "callstack"
+    local idx=1
+    for func in "${FUNCNAME[@]:1}"
+    do
+      printf "$formatr" "["$idx"]" "$func"
+      ((idx++)) || true
+    done
+    printf "$formatl" "cause" "$1"
+    echo "================================================================================"
+  fi
+  echo
+  echo "사용법 (Usage): ./$FILENAME [옵션]"
+  echo ""
+  echo "[설명]"
+  echo "  Anthropic 공식 APT 저장소에서 사용 가능한 Linux용 Claude Desktop(GUI) 버전 목록을 조회하고,"
+  echo "  현재 시스템 아키텍처(amd64 / arm64)에 맞는 공식 .deb 패키지를 다운로드 및 SHA256 검증하여 설치/업데이트합니다."
+  echo "  - 공식 GPG 키 및 APT 저장소(/etc/apt/sources.list.d/claude-desktop.list)를 함께 구성하여"
+  echo "    이후 'sudo apt update && sudo apt upgrade'를 통한 시스템 업데이트도 지원합니다."
+  echo "  - 기존 사용자 설정(\$HOME/.config/Claude 등)을 보존하면서 claude-desktop 패키지만 교체합니다."
+  echo ""
+  echo "[옵션 (Options)]"
+  echo "  --version <버전|채널>  원격 저장소에서 검색/기준으로 사용할 버전(예: 18, 18.35363, 18.35363.2) 또는 채널(latest)"
+  echo "                         지정하지 않으면 설치 상태에 따라 합리적인 최신 버전 목록을 출력합니다."
+  echo "  --version-matched      --version 값과 접두사 일치(startsWith)하는 버전군만 필터링합니다."
+  echo "  --unlimited            구간별 최대 5개 목록 제한을 해제하고 조건에 맞는 전체 목록을 출력합니다."
+  echo "  --dry-run              실제 다운로드 및 설치를 진행하지 않고 실행될 명령어만 출력합니다."
+  echo "  --help                 이 도움말을 출력하고 종료합니다."
+  echo ""
+  echo "[주의사항]"
+  echo "  단축 옵션(-v, -d, -h 등)은 지원하지 않으므로 반드시 Long 옵션을 사용하십시오."
+}
+
+# 전역 상태 변수 선언 (메인 스코프에서는 local 키워드를 일절 사용하지 않음)
+readonly APT_BASE_URL="https://downloads.claude.ai/claude-desktop/apt/stable"
+readonly APT_KEY_URL="https://downloads.claude.ai/claude-desktop/key.asc"
+readonly APT_KEYRING_PATH="/usr/share/keyrings/claude-desktop-archive-keyring.asc"
+readonly APT_LIST_PATH="/etc/apt/sources.list.d/claude-desktop.list"
+readonly PACKAGE_NAME="claude-desktop"
+
+DEB_ARCH=""
+PLATFORM_ID=""
+
+VERSION_INPUT=""
+VERSION_MATCHED=false
+UNLIMITED=false
+INSTALLED_VERSION=""
+SELECTED_VERSION=""
+SELECTED_FILENAME=""
+SELECTED_CHECKSUM=""
+SELECTED_SIZE=""
+DRY_RUN=false
+
+DOWNLOADED_TEMP_DIR=""
+DOWNLOADED_DEB_FILE=""
+
+##
+# root 권한이 필요한 명령을 실행합니다.
+# 현재 사용자가 root가 아닌 경우 sudo를 통해 실행합니다.
+#
+# @param $@ {array} 실행할 명령어 및 인자
+#
+# @return (명령 실행 결과 코드)
+##
+run_privileged() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    if ! command -v sudo >/dev/null 2>&1; then
+      help "패키지 설치 및 APT 저장소 구성을 위해 'sudo' 또는 root 권한이 필요합니다." "$LINENO"
+      exit 1
+    fi
+    sudo "$@"
+  fi
+}
+
+##
+# 현재 시스템의 운영체제(Debian/Ubuntu 계열 Linux) 및 CPU 아키텍처(amd64 vs arm64)를 판별합니다.
+#
+# @param 없음
+#
+# @return (전역 변수 DEB_ARCH, PLATFORM_ID 설정)
+##
+detect_platform() {
+  local os_type="${CLAUDE_DESKTOP_FORCE_OS:-$(uname -s)}"
+  local arch_type="${CLAUDE_DESKTOP_FORCE_ARCH:-$(uname -m)}"
+
+  case "$os_type" in
+    Linux|linux)
+      ;;
+    *)
+      help "지원하지 않는 운영체제입니다: $os_type (Debian/Ubuntu 계열 Linux만 공식 지원)" "$LINENO"
+      exit 1
+      ;;
+  esac
+
+  if ! command -v apt-get >/dev/null 2>&1 || ! command -v dpkg-query >/dev/null 2>&1; then
+    help "Anthropic 공식 Linux용 Claude Desktop은 Debian/Ubuntu 계열(apt-get, dpkg)만 지원합니다." "$LINENO"
+    exit 1
+  fi
+
+  case "$arch_type" in
+    x86_64|amd64|x64)
+      DEB_ARCH="amd64"
+      ;;
+    arm64|aarch64|arm)
+      DEB_ARCH="arm64"
+      ;;
+    *)
+      help "지원하지 않는 CPU 아키텍처입니다: $arch_type (amd64 및 arm64만 지원)" "$LINENO"
+      exit 1
+      ;;
+  esac
+
+  PLATFORM_ID="linux-${DEB_ARCH}"
+}
+
+##
+# 정상 종료, 오류 발생, 또는 사용자 취소 시 다운로드된 임시 디렉터리를 안전하게 정리합니다.
+#
+# @param 없음
+#
+# @return (임시 디렉터리 제거)
+##
+cleanup_downloaded_file() {
+  local exit_code=$?
+  if [ -n "$DOWNLOADED_TEMP_DIR" ] && [ -d "$DOWNLOADED_TEMP_DIR" ]; then
+    rm -rf "$DOWNLOADED_TEMP_DIR"
+  fi
+  exit "$exit_code"
+}
+
+trap 'cleanup_downloaded_file' EXIT
+trap 'help "스크립트 실행 중 예기치 않은 오류가 발생했습니다." "$LINENO"' ERR
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+##
+# 현재 시스템에 설치된 Claude Desktop 패키지 버전을 확인합니다.
+#
+# @param 없음
+#
+# @return {string} 설치된 버전 문자열 (미설치 또는 확인 불가 시 빈 문자열)
+##
+detect_installed_claude_desktop() {
+  local dpkg_out=""
+  dpkg_out="$(dpkg-query -W -f='${Status}|${Version}\n' "$PACKAGE_NAME" 2>/dev/null || true)"
+  if [[ "$dpkg_out" == install\ ok\ installed\|* ]]; then
+    echo "${dpkg_out#*|}"
+  fi
+}
+
+##
+# 전달된 버전 필터 조건(--version)의 유효성을 검증합니다.
+#
+# @param $1 {string} 사용자가 입력한 버전 또는 채널 문자열
+#
+# @return (유효하지 않은 경우 오류 메시지 출력 후 종료)
+##
+validate_version_input() {
+  local ver="$1"
+
+  if [ "$ver" = "latest" ]; then
+    return 0
+  fi
+
+  if [[ ! "$ver" =~ ^[0-9]+(\.[0-9]+)*(-[0-9A-Za-z.-]+)?$ ]]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] 잘못된 버전 형식입니다: '$ver'" >&2
+    echo "   - 버전은 숫자와 점(.) 또는 채널(latest)로 지정해야 합니다." >&2
+    echo "   - 예: --version 18, --version 18.35363, --version 18.35363.2, --version latest" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+}
+
+##
+# Anthropic 공식 APT 저장소의 Packages 인덱스를 조회하여
+# 사용 가능한 Claude Desktop 버전 목록과 패키지 메타데이터(Filename, Size, SHA256)를 반환합니다.
+#
+# @param $1 {string} 필터링할 버전 접두사 또는 채널 (빈 문자열이면 전체 기준)
+# @param $2 {string} 현재 시스템에 설치된 버전 (미설치 시 빈 문자열)
+# @param $3 {string} 접두사 일치 필터 여부 ("true" 또는 "false")
+# @param $4 {string} 목록 개수 제한 해제 여부 ("true" 또는 "false")
+#
+# @return {string} "ITEM|버전|is_latest|is_installed|filename|sha256|size" 및 "OMISSION|안내" 형식 목록
+##
+fetch_available_versions() {
+  local filter_ver="${1:-}"
+  local installed_ver="${2:-}"
+  local version_matched="${3:-false}"
+  local unlimited="${4:-false}"
+  local packages_url="${APT_BASE_URL}/dists/stable/main/binary-${DEB_ARCH}/Packages"
+
+  if ! command -v python3 >/dev/null 2>&1; then
+    help "원격 버전 목록 조회 및 파싱을 위해 'python3'가 시스템에 필요합니다." "$LINENO"
+    exit 1
+  fi
+
+  python3 - "$filter_ver" "$installed_ver" "$version_matched" "$unlimited" "$packages_url" "$PACKAGE_NAME" <<'PY'
+import re
+import sys
+import urllib.request
+
+filter_ver = sys.argv[1].strip()
+installed_ver = sys.argv[2].strip()
+version_matched = (sys.argv[3].strip().lower() == "true")
+unlimited = (sys.argv[4].strip().lower() == "true")
+packages_url = sys.argv[5].strip()
+package_name = sys.argv[6].strip()
+
+SEMVER_RE = re.compile(r"^[0-9]+(?:\.[0-9]+)+(?:-[0-9A-Za-z.-]+)?$")
+
+req = urllib.request.Request(packages_url, headers={"User-Agent": "install-claude-desktop/1.0"})
+with urllib.request.urlopen(req, timeout=15) as resp:
+    raw_text = resp.read().decode("utf-8", errors="replace")
+
+packages = {}
+for stanza in re.split(r"\r?\n\r?\n+", raw_text.strip()):
+    if not stanza.strip():
+        continue
+    fields = {}
+    current_key = None
+    for line in stanza.splitlines():
+        if not line.strip():
+            continue
+        if line[0].isspace() and current_key:
+            fields[current_key] = fields.get(current_key, "") + "\n" + line.strip()
+        elif ":" in line:
+            key, val = line.split(":", 1)
+            current_key = key.strip()
+            fields[current_key] = val.strip()
+    if fields.get("Package") != package_name:
+        continue
+    ver = fields.get("Version", "").strip()
+    filename = fields.get("Filename", "").strip()
+    sha256 = fields.get("SHA256", "").strip()
+    size = fields.get("Size", "").strip()
+    if ver and filename and sha256 and SEMVER_RE.match(ver):
+        packages[ver] = {
+            "filename": filename,
+            "sha256": sha256,
+            "size": size,
+        }
+
+if not packages:
+    sys.exit(0)
+
+def parse_ver_key(ver_str):
+    core, _, pre = ver_str.partition("-")
+    nums = [int(x) for x in re.findall(r"[0-9]+", core)]
+    pre_key = (1, "") if not pre else (0, pre)
+    return (nums, pre_key)
+
+all_items = sorted(packages.keys(), key=parse_ver_key, reverse=True)
+latest_ver = all_items[0]
+
+if filter_ver == "latest":
+    filter_ver = latest_ver
+
+def parse_ver_low(v_str):
+    core = v_str.partition("-")[0]
+    nums = [int(x) for x in re.findall(r"[0-9]+", core)]
+    return tuple(nums + [0] * max(0, 4 - len(nums)))
+
+def parse_ver_high(v_str):
+    core = v_str.partition("-")[0]
+    nums = [int(x) for x in re.findall(r"[0-9]+", core)]
+    return tuple(nums + [999999] * max(0, 4 - len(nums)))
+
+def get_interval(items, v_low_str, v_high_str, limit=5):
+    low_k = parse_ver_low(v_low_str)
+    high_k = parse_ver_high(v_high_str)
+    matched = [it for it in items if low_k <= parse_ver_low(it) <= high_k]
+    if limit is not None and len(matched) > limit:
+        return matched[:limit]
+    return matched
+
+limit = None if unlimited else 5
+selected_items = []
+
+if version_matched:
+    if not filter_ver:
+        selected_items = all_items if unlimited else all_items[:limit]
+    else:
+        f_parts = [int(x) for x in re.findall(r"[0-9]+", filter_ver.partition("-")[0])]
+        matched = [it for it in all_items if [int(x) for x in re.findall(r"[0-9]+", it.partition("-")[0])][:len(f_parts)] == f_parts]
+        selected_items = matched if unlimited else matched[:limit]
+elif installed_ver and installed_ver in packages:
+    if not filter_ver:
+        if parse_ver_low(installed_ver) <= parse_ver_low(latest_ver):
+            selected_items = get_interval(all_items, installed_ver, latest_ver, limit)
+        else:
+            selected_items = get_interval(all_items, latest_ver, installed_ver, limit)
+    else:
+        inst_low = parse_ver_low(installed_ver)
+        filt_low = parse_ver_low(filter_ver)
+        late_low = parse_ver_low(latest_ver)
+        res_set = set()
+        if inst_low <= filt_low:
+            res_set.update(get_interval(all_items, installed_ver, filter_ver, limit))
+            v_min = filter_ver if filt_low <= late_low else latest_ver
+            v_max = latest_ver if filt_low <= late_low else filter_ver
+            res_set.update(get_interval(all_items, v_min, v_max, limit))
+        else:
+            res_set.update(get_interval(all_items, filter_ver, installed_ver, limit))
+            v_min = installed_ver if inst_low <= late_low else latest_ver
+            v_max = latest_ver if inst_low <= late_low else installed_ver
+            res_set.update(get_interval(all_items, v_min, v_max, limit))
+        selected_items = sorted(res_set, key=parse_ver_key, reverse=True)
+else:
+    if not filter_ver:
+        selected_items = all_items if unlimited else all_items[:limit]
+    else:
+        filt_low = parse_ver_low(filter_ver)
+        late_low = parse_ver_low(latest_ver)
+        v_min = filter_ver if filt_low <= late_low else latest_ver
+        v_max = latest_ver if filt_low <= late_low else filter_ver
+        selected_items = get_interval(all_items, v_min, v_max, limit)
+
+if not selected_items:
+    sys.exit(0)
+
+all_ver_map = {it: idx for idx, it in enumerate(all_items)}
+
+first_idx = all_ver_map[selected_items[0]]
+if first_idx > 0 and not unlimited:
+    print(f"OMISSION|... ({first_idx}개 상위 버전 생략)")
+
+for i, v in enumerate(selected_items):
+    is_lat = "1" if v == latest_ver else "0"
+    is_inst = "1" if (installed_ver and v == installed_ver) else "0"
+    meta = packages[v]
+    print(f"ITEM|{v}|{is_lat}|{is_inst}|{meta['filename']}|{meta['sha256']}|{meta['size']}")
+
+    curr_idx = all_ver_map[v]
+    if i < len(selected_items) - 1:
+        next_v = selected_items[i + 1]
+        next_idx = all_ver_map[next_v]
+        gap = next_idx - curr_idx - 1
+        if gap > 0:
+            print(f"OMISSION|... ({gap}개 버전 생략)")
+    else:
+        if not unlimited:
+            if filter_ver and not version_matched:
+                filt_low = parse_ver_low(filter_ver)
+                omitted_in_filter = [x for x in all_items[curr_idx + 1:] if parse_ver_low(x) >= filt_low]
+                if omitted_in_filter:
+                    print(f"OMISSION|... ({len(omitted_in_filter)}개 버전 생략: --unlimited 옵션으로 전체 확인 가능)")
+                elif curr_idx < len(all_items) - 1:
+                    rem_total = len(all_items) - curr_idx - 1
+                    print(f"OMISSION|... ({rem_total}개 이전 버전 생략: --unlimited 옵션으로 전체 확인 가능)")
+            elif not filter_ver:
+                rem_total = len(all_items) - curr_idx - 1
+                if rem_total > 0:
+                    print(f"OMISSION|... ({rem_total}개 이전 버전 생략: --version 또는 --unlimited 로 확인 가능)")
+            elif version_matched and filter_ver:
+                f_parts = [int(x) for x in re.findall(r"[0-9]+", filter_ver.partition("-")[0])]
+                matched_total = [x for x in all_items if [int(y) for y in re.findall(r"[0-9]+", x.partition("-")[0])][:len(f_parts)] == f_parts]
+                omitted = len(matched_total) - len(selected_items)
+                if omitted > 0:
+                    print(f"OMISSION|... ({omitted}개 버전 생략: --unlimited 옵션으로 전체 확인 가능)")
+PY
+}
+
+##
+# 파일의 SHA256 체크섬을 검증합니다.
+#
+# @param $1 {string} 검증할 파일 경로
+# @param $2 {string} 기대하는 SHA256 해시값
+#
+# @return (일치 시 0, 불일치 시 1)
+##
+verify_sha256() {
+  local file_path="$1"
+  local expected_hash="$2"
+  local actual_hash=""
+
+  actual_hash="$(sha256sum "$file_path" | cut -d' ' -f1)"
+  [ "$actual_hash" = "$expected_hash" ]
+}
+
+##
+# 원격 저장소에서 Claude Desktop 공식 .deb 패키지를 다운로드하고 SHA256 무결성을 검증합니다.
+# Dry-Run 모드인 경우 실제 다운로드를 수행하지 않고 실행될 명령어만 출력합니다.
+#
+# @param $1 {string} 선택된 버전 문자열
+# @param $2 {string} 저장할 로컬 .deb 경로
+#
+# @return (다운로드 및 검증 결과 출력)
+##
+download_claude_desktop_deb() {
+  local version="$1"
+  local output_path="$2"
+  local deb_url="${APT_BASE_URL}/${SELECTED_FILENAME}"
+
+  echo ">> Claude Desktop 공식 .deb 패키지 다운로드 준비..."
+  echo "   - 대상 버전 : v${version} (${PLATFORM_ID})"
+  echo "   - SHA256    : ${SELECTED_CHECKSUM}"
+  echo "   - 대상 경로 : ${output_path}"
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] curl -fSL --progress-bar \"$deb_url\" -o \"$output_path\""
+    echo "[DRY-RUN] sha256sum 검증 (${SELECTED_CHECKSUM})"
+    return 0
+  fi
+
+  if ! curl -fSL --progress-bar "$deb_url" -o "$output_path"; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] Claude Desktop .deb 패키지 다운로드에 실패하였습니다." >&2
+    echo "   - 시도 URL: $deb_url" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  if [ ! -s "$output_path" ]; then
+    echo "❌ [오류] 다운로드된 파일이 비어 있습니다 (0 Byte) -> '$output_path'" >&2
+    exit 1
+  fi
+
+  if ! verify_sha256 "$output_path" "$SELECTED_CHECKSUM"; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] SHA256 무결성 검증에 실패하였습니다." >&2
+    echo "   - 기대값: $SELECTED_CHECKSUM" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  echo ">> 다운로드 및 SHA256 무결성 검증 완료."
+}
+
+##
+# 원격 저장소에서 버전 목록을 조회하여 출력하고, 사용자가 선택한 버전의 .deb 패키지를 다운로드합니다.
+#
+# @param 없음
+#
+# @return (전역 변수 SELECTED_VERSION, SELECTED_FILENAME, SELECTED_CHECKSUM, SELECTED_SIZE, DOWNLOADED_DEB_FILE 확정)
+##
+resolve_install_source() {
+  INSTALLED_VERSION="$(detect_installed_claude_desktop)"
+  if [ -n "$INSTALLED_VERSION" ]; then
+    echo ">> 현재 시스템 설치 버전: v${INSTALLED_VERSION}"
+  else
+    echo ">> 현재 시스템 설치 버전: 미설치"
+  fi
+
+  if [ -n "$VERSION_INPUT" ]; then
+    validate_version_input "$VERSION_INPUT"
+    if [ "$VERSION_MATCHED" = true ]; then
+      echo ">> Claude Desktop 공식 APT 저장소에서 접두사 '${VERSION_INPUT}' 조건에 해당하는 [${PLATFORM_ID}] 버전 목록을 조회합니다..."
+    else
+      echo ">> Claude Desktop 공식 APT 저장소에서 '${VERSION_INPUT}' 기준에 해당하는 [${PLATFORM_ID}] 버전 목록을 조회합니다..."
+    fi
+  else
+    echo ">> Claude Desktop 공식 APT 저장소에서 다운로드 가능한 [${PLATFORM_ID}] 버전 목록을 조회합니다..."
+  fi
+
+  local raw_list=""
+  if ! raw_list="$(fetch_available_versions "$VERSION_INPUT" "$INSTALLED_VERSION" "$VERSION_MATCHED" "$UNLIMITED")"; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] 원격 저장소에서 버전 목록을 가져오는 중 오류가 발생했습니다." >&2
+    echo "   - 네트워크 연결 상태를 확인하십시오." >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  local entries=()
+  local line=""
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && entries+=( "$line" )
+  done <<< "$raw_list"
+
+  if [ "${#entries[@]}" -eq 0 ]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    if [ -n "$VERSION_INPUT" ]; then
+      echo "❌ [오류] 요청하신 조건('${VERSION_INPUT}')에 해당하는 Claude Desktop (${PLATFORM_ID}) 버전을 찾을 수 없습니다." >&2
+      echo "   - 입력한 버전 번호가 올바른지 확인하거나, '--version' 옵션 없이 실행하여 버전 목록을 확인하십시오." >&2
+    else
+      echo "❌ [오류] 다운로드 가능한 Claude Desktop (${PLATFORM_ID}) 버전 목록을 찾을 수 없습니다." >&2
+      echo "   - 네트워크 연결 상태 또는 공식 배포 저장소 상태를 확인하십시오." >&2
+    fi
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  echo ""
+  echo "================================================================================"
+  if [ -n "$VERSION_INPUT" ]; then
+    if [ "$VERSION_MATCHED" = true ]; then
+      echo " 📋 Claude Desktop 다운로드 가능 버전 목록 [${PLATFORM_ID}] (접두사 일치: ${VERSION_INPUT})"
+    else
+      echo " 📋 Claude Desktop 다운로드 가능 버전 목록 [${PLATFORM_ID}] (필터: ${VERSION_INPUT} 기준)"
+    fi
+  else
+    echo " 📋 Claude Desktop 다운로드 가능 버전 목록 [${PLATFORM_ID}]"
+  fi
+  echo "--------------------------------------------------------------------------------"
+  printf "  %-6s  %-28s  %-24s\n" "[번호]" "버전 (Version)" "상태 (Status)"
+  echo "--------------------------------------------------------------------------------"
+
+  local selectable_versions=()
+  local selectable_filenames=()
+  local selectable_checksums=()
+  local selectable_sizes=()
+  local idx=1
+  local entry type rest ver_str is_latest is_installed pkg_file pkg_sha pkg_size tags=() status_str
+  for entry in "${entries[@]}"; do
+    IFS='|' read -r type rest <<< "$entry"
+    if [ "$type" = "ITEM" ]; then
+      IFS='|' read -r ver_str is_latest is_installed pkg_file pkg_sha pkg_size <<< "$rest"
+      selectable_versions+=( "$ver_str" )
+      selectable_filenames+=( "$pkg_file" )
+      selectable_checksums+=( "$pkg_sha" )
+      selectable_sizes+=( "$pkg_size" )
+      tags=()
+      [ "$is_latest" = "1" ] && tags+=( "latest" )
+      [ "$is_installed" = "1" ] && tags+=( "installed" )
+      if [ "${#tags[@]}" -gt 0 ]; then
+        status_str="$(IFS=', '; echo "${tags[*]}")"
+      else
+        status_str="-"
+      fi
+      printf "  [%4d]  %-28s  %-24s\n" "$idx" "$ver_str" "$status_str"
+      ((idx++)) || true
+    elif [ "$type" = "OMISSION" ]; then
+      printf "          %s\n" "$rest"
+    fi
+  done
+  echo "================================================================================"
+
+  local total="${#selectable_versions[@]}"
+  if [ "$total" -eq 0 ]; then
+    echo "❌ [오류] 선택 가능한 버전 항목이 없습니다." >&2
+    exit 1
+  fi
+
+  local choice=""
+  while true; do
+    printf "설치할 버전의 번호를 선택하세요 [1-%d] (종료: Enter): " "$total"
+    if ! IFS= read -r choice; then
+      echo ""
+      echo ">> 입력이 종료되어 설치를 취소합니다."
+      exit 0
+    fi
+
+    choice="$(echo "$choice" | sed -E 's/^[[:space:]]+|[[:space:]]+$//g')"
+
+    if [[ -z "$choice" ]]; then
+      echo ">> 사용자 요청에 의해 설치를 종료합니다."
+      exit 0
+    fi
+
+    if [[ "$choice" =~ ^[0-9]+$ ]] && (( choice >= 1 && choice <= total )); then
+      local sel_idx=$((choice - 1))
+      SELECTED_VERSION="${selectable_versions[$sel_idx]}"
+      SELECTED_FILENAME="${selectable_filenames[$sel_idx]}"
+      SELECTED_CHECKSUM="${selectable_checksums[$sel_idx]}"
+      SELECTED_SIZE="${selectable_sizes[$sel_idx]}"
+      break
+    fi
+
+    echo "❗ 잘못된 선택입니다. 1부터 ${total} 사이의 번호를 입력하거나 Enter를 눌러 종료하십시오."
+  done
+
+  echo ""
+  echo ">> [선택 완료] Claude Desktop v${SELECTED_VERSION} (${PLATFORM_ID}) 설치를 진행합니다."
+
+  if ! command -v curl >/dev/null 2>&1; then
+    help "패키지 다운로드를 위해 'curl' 바이너리가 시스템에 필요합니다." "$LINENO"
+    exit 1
+  fi
+
+  if [ "$DRY_RUN" = true ]; then
+    DOWNLOADED_DEB_FILE="/tmp/claude-desktop_${SELECTED_VERSION}_${DEB_ARCH}.deb"
+    download_claude_desktop_deb "$SELECTED_VERSION" "$DOWNLOADED_DEB_FILE"
+    return 0
+  fi
+
+  DOWNLOADED_TEMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/claude_desktop_dl_XXXXXX")"
+  DOWNLOADED_DEB_FILE="${DOWNLOADED_TEMP_DIR}/claude-desktop_${SELECTED_VERSION}_${DEB_ARCH}.deb"
+
+  download_claude_desktop_deb "$SELECTED_VERSION" "$DOWNLOADED_DEB_FILE"
+}
+
+##
+# Anthropic 공식 GPG 서명 키와 APT 저장소 설정을 등록합니다.
+# 이후 `sudo apt update && sudo apt upgrade`를 통한 자동 업데이트를 지원합니다.
+#
+# @param 없음
+#
+# @return (APT 저장소 구성 결과 출력)
+##
+configure_apt_repo() {
+  echo ">> [1/2] Anthropic 공식 GPG 키 및 APT 저장소 구성 중..."
+
+  local repo_line="deb [arch=amd64,arm64 signed-by=${APT_KEYRING_PATH}] ${APT_BASE_URL} stable main"
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] sudo mkdir -p \"$(dirname "$APT_KEYRING_PATH")\""
+    echo "[DRY-RUN] sudo curl -fsSLo \"$APT_KEYRING_PATH\" \"$APT_KEY_URL\""
+    echo "[DRY-RUN] echo \"$repo_line\" | sudo tee \"$APT_LIST_PATH\" >/dev/null"
+    echo "[DRY-RUN] sudo apt-get update"
+    return 0
+  fi
+
+  run_privileged mkdir -p "$(dirname "$APT_KEYRING_PATH")"
+  if ! run_privileged curl -fsSLo "$APT_KEYRING_PATH" "$APT_KEY_URL"; then
+    echo "❌ [오류] 공식 GPG 서명 키 다운로드에 실패하였습니다 -> $APT_KEY_URL" >&2
+    exit 1
+  fi
+  run_privileged chmod 644 "$APT_KEYRING_PATH"
+
+  printf '%s\n' "$repo_line" | run_privileged tee "$APT_LIST_PATH" >/dev/null
+  run_privileged chmod 644 "$APT_LIST_PATH"
+
+  run_privileged apt-get update
+  echo ">> 공식 APT 저장소 구성 완료: $APT_LIST_PATH"
+}
+
+##
+# 검증된 Claude Desktop 공식 .deb 패키지를 apt-get을 통해 설치/업데이트합니다.
+#
+# @param $1 {string} 다운로드 및 검증이 완료된 .deb 파일 경로
+# @param $2 {string} 설치할 대상 버전 문자열
+#
+# @return (설치 진행 상태 출력)
+##
+install_claude_desktop() {
+  local deb_path="$1"
+  local target_version="$2"
+
+  echo ">> [2/2] Claude Desktop v${target_version} 패키지 설치/업데이트 진행 중..."
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "[DRY-RUN] sudo apt-get install -y --allow-downgrades \"$deb_path\""
+    echo "[DRY-RUN] dpkg-query -W -f='\${Status}|\${Version}\\n' \"$PACKAGE_NAME\""
+    return 0
+  fi
+
+  if [ ! -f "$deb_path" ]; then
+    help "설치할 Claude Desktop .deb 파일을 찾을 수 없습니다 -> '$deb_path'" "$LINENO"
+    exit 1
+  fi
+
+  run_privileged apt-get install -y --allow-downgrades "$deb_path"
+
+  local applied_ver=""
+  applied_ver="$(detect_installed_claude_desktop)"
+  if [ -n "$applied_ver" ]; then
+    echo ">> 적용된 패키지: ${PACKAGE_NAME} v${applied_ver}"
+  else
+    echo "경고: 설치 후 '${PACKAGE_NAME}' 패키지 버전을 확인하지 못했습니다."
+  fi
+
+  if command -v claude-desktop >/dev/null 2>&1; then
+    echo ">> 실행 명령: claude-desktop (또는 데스크톱 애플리케이션 런처에서 'Claude' 실행)"
+  fi
+}
+
+##
+# 스크립트 실행의 메인 진입점입니다.
+#
+# @param $@ {array} 명령줄 인자 배열
+#
+# @return (없음)
+##
+main() {
+  detect_platform
+
+  while [[ "$#" -gt 0 ]]; do
+    case "$1" in
+      --version)
+        if [[ -z "${2:-}" || "$2" == --* ]]; then
+          echo "" >&2
+          echo "================================================================================" >&2
+          echo "❌ [오류] '--version' 옵션에는 버전 또는 채널 값을 지정해야 합니다." >&2
+          echo "   - 예: --version 18, --version 18.35363.2, --version latest" >&2
+          echo "================================================================================" >&2
+          exit 1
+        fi
+        VERSION_INPUT="$2"
+        shift 2
+        ;;
+      --version-matched)
+        VERSION_MATCHED=true
+        shift 1
+        ;;
+      --unlimited)
+        UNLIMITED=true
+        shift 1
+        ;;
+      --dry-run)
+        DRY_RUN=true
+        shift 1
+        ;;
+      --help)
+        help "" ""
+        exit 0
+        ;;
+      -*)
+        help "지원하지 않는 옵션입니다 (단축 옵션은 지원하지 않습니다) -> $1" "$LINENO"
+        exit 1
+        ;;
+      *)
+        help "잘못된 파라미터 형식입니다 -> $1" "$LINENO"
+        exit 1
+        ;;
+    esac
+  done
+
+  if [ "$VERSION_MATCHED" = true ] && [ -z "$VERSION_INPUT" ]; then
+    echo "" >&2
+    echo "================================================================================" >&2
+    echo "❌ [오류] '--version-matched' 옵션은 '--version <버전>' 옵션과 함께 사용해야 합니다." >&2
+    echo "   예: ./$FILENAME --version 18 --version-matched" >&2
+    echo "================================================================================" >&2
+    exit 1
+  fi
+
+  resolve_install_source
+
+  if [ "$DRY_RUN" = true ]; then
+    echo "================================================================================"
+    echo " [DRY-RUN MODE] 실제 시스템은 변경되지 않으며, 실행될 명령어만 출력됩니다."
+    echo "================================================================================"
+  fi
+
+  configure_apt_repo
+  install_claude_desktop "$DOWNLOADED_DEB_FILE" "$SELECTED_VERSION"
+
+  echo "================================================================================"
+  echo "🎉 [SUCCESS] Claude Desktop v${SELECTED_VERSION} 설치 및 환경 구성이 완료되었습니다."
+  echo "================================================================================"
+}
+
+main "$@"
+exit 0
