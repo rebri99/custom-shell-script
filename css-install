@@ -1,0 +1,942 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# css-install - custom-shell-script GitHub 자동 설치 CLI 도구
+# ==============================================================================
+#
+# [사용자 정보 및 사용법 (User Information & Usage)]
+# - 작성자 (Author)  : 김현수 (hskim@ymtech.co.kr)
+# - 버전 (Version)   : 1.0.0
+# - 지원 OS          : Linux (Ubuntu / Debian 계열 등 Bash 4+ 환경)
+# - 설명 (Summary)   :
+#     GitHub 리포지토리(기본: rebri99/custom-shell-script)에서
+#     <category>/<script>/<script> 구조의 쉘 스크립트 목록을 조회하고,
+#     전체, 폴더(카테고리)별 또는 스크립트별로 기본 경로(~/.local/bin 및
+#     ~/.local/share/bash-completion/completions)에 자동 설치·제거하는
+#     독립 실행형 Bash CLI 도구입니다.
+# - 사용법 (Usage)   :
+#     css-install [옵션]
+# - 실행 예시        :
+#     css-install                                        # 대화형 메뉴 실행
+#     css-install --list                                 # 원격 스크립트 목록 및 설치 상태 조회
+#     css-install --all                                  # 전체 스크립트 일괄 설치
+#     css-install --category env,git                     # 특정 폴더(카테고리) 전체 설치
+#     css-install --script dev-env-setup,git/git-log     # 지정한 스크립트만 선택 설치
+#     css-install --uninstall git-log,git-merge          # 설치된 스크립트 및 자동완성 제거
+#     css-install --init                                 # css-install 자체 및 자동완성 설치/업데이트
+#     css-install --dry-run --all                        # 실제 변경 없이 실행 계획 시뮬레이션
+#
+# [Bash 자동완성 파라미터 설명 (Bash Completion Parameter Description)]
+# - 자동완성 파일    : ~/.local/share/bash-completion/completions/css-install
+# - 지원 옵션        :
+#     --list                      : 원격 리포지토리의 폴더별/스크립트별 목록 출력
+#     --all                       : 전체 스크립트 일괄 설치
+#     --category <cat1,cat2>      : 지정한 폴더(카테고리)의 모든 스크립트 설치 (콤마 다중 완성)
+#     --script <name1,name2>      : 지정한 스크립트만 선택 설치 (콤마 다중 완성)
+#     --interactive               : 대화형 메뉴 실행 (옵션 미지정 시 기본값)
+#     --uninstall <name1,name2>   : 설치된 스크립트 및 자동완성 파일 제거 (콤마 다중 완성)
+#     --branch <branch>           : 대상 GitHub 브랜치 지정 (기본값: main)
+#     --repo <owner/repo>         : 대상 GitHub 리포지토리 지정 (기본값: rebri99/custom-shell-script)
+#     --bin-dir <dir>             : 스크립트 설치 경로 지정 (기본값: ~/.local/bin)
+#     --completion-dir <dir>      : 자동완성 파일 설치 경로 지정 (기본값: ~/.local/share/bash-completion/completions)
+#     --init                      : css-install 자체 및 자동완성 파일을 로컬 기본 경로에 설치/업데이트
+#     --dry-run                   : 실제 변경 없이 설치/제거 계획만 시뮬레이션 출력
+#     --yes                       : 확인 프롬프트 없이 자동 진행
+#     --version                   : 버전 정보 출력
+#     --help                      : 도움말 출력
+# ==============================================================================
+
+set -euo pipefail
+
+readonly SCRIPT_NAME="css-install"
+readonly SCRIPT_VERSION="1.0.0"
+
+# 기본 설정
+REPO="rebri99/custom-shell-script"
+BRANCH="main"
+BIN_DIR="${HOME}/.local/bin"
+COMPLETION_DIR="${HOME}/.local/share/bash-completion/completions"
+CACHE_DIR="${XDG_CACHE_HOME:-${HOME}/.cache}/${SCRIPT_NAME}"
+CACHE_FILE="${CACHE_DIR}/catalog.tsv"
+
+# 실행 모드 및 플래그
+MODE=""
+DRY_RUN=false
+AUTO_YES=false
+SELECTED_CATEGORIES=()
+SELECTED_SCRIPTS=()
+UNINSTALL_TARGETS=()
+
+# 원격 카탈로그 저장용 배열
+CATALOG_KEYS=()
+CATEGORIES=()
+declare -A SCRIPT_PATH=()
+declare -A SCRIPT_CATEGORY=()
+declare -A SCRIPT_BASENAME=()
+declare -A COMP_PATH=()
+declare -A CATEGORY_SEEN=()
+
+# 임시 디렉터리
+TMP_DIR=""
+
+# 색상 코드
+if [[ -t 1 ]]; then
+    readonly C_RESET='\033[0m'
+    readonly C_RED='\033[0;31m'
+    readonly C_GREEN='\033[0;32m'
+    readonly C_YELLOW='\033[0;33m'
+    readonly C_BLUE='\033[0;34m'
+    readonly C_CYAN='\033[0;36m'
+    readonly C_BOLD='\033[1m'
+else
+    readonly C_RESET=''
+    readonly C_RED=''
+    readonly C_GREEN=''
+    readonly C_YELLOW=''
+    readonly C_BLUE=''
+    readonly C_CYAN=''
+    readonly C_BOLD=''
+fi
+
+# ==============================================================================
+# 공통 유틸리티 함수
+# ==============================================================================
+
+log_info()    { printf "${C_BLUE}[INFO]${C_RESET} %s\n" "$*"; }
+log_ok()      { printf "${C_GREEN}[OK]${C_RESET} %s\n" "$*"; }
+log_warn()    { printf "${C_YELLOW}[WARN]${C_RESET} %s\n" "$*"; }
+log_err()     { printf "${C_RED}[ERROR]${C_RESET} %s\n" "$*" >&2; }
+log_section() { printf "\n${C_BOLD}${C_CYAN}==> %s${C_RESET}\n" "$*"; }
+
+cleanup() {
+    if [[ -n "${TMP_DIR}" && -d "${TMP_DIR}" ]]; then
+        rm -rf "${TMP_DIR}"
+    fi
+}
+trap cleanup EXIT
+
+ensure_tmp_dir() {
+    if [[ -z "${TMP_DIR}" ]]; then
+        TMP_DIR="$(mktemp -d)"
+    fi
+}
+
+print_version() {
+    printf "%s %s\n" "${SCRIPT_NAME}" "${SCRIPT_VERSION}"
+}
+
+print_help() {
+    cat <<EOF
+사용법: ${SCRIPT_NAME} [옵션]
+
+GitHub 리포지토리(${REPO})에서 <category>/<script>/<script> 구조의
+쉘 스크립트를 조회하고 기본 경로에 자동 설치·제거합니다.
+
+옵션:
+  --list                        원격 리포지토리의 폴더별/스크립트별 목록 출력
+  --all                         전체 스크립트 일괄 설치
+  --category <cat1,cat2>        지정한 폴더(카테고리)의 모든 스크립트 설치 (콤마 구분)
+  --script <name1,name2>        지정한 스크립트만 선택 설치 (콤마 구분, category/name 지원)
+  --interactive                 대화형 메뉴 실행 (옵션 미지정 시 기본 동작)
+  --uninstall <name1,name2>     설치된 스크립트 및 자동완성 파일 제거 (콤마 구분)
+  --init                        ${SCRIPT_NAME} 자체 및 자동완성 파일을 로컬에 설치/업데이트
+  --branch <branch>             대상 GitHub 브랜치 (기본값: ${BRANCH})
+  --repo <owner/repo>           대상 GitHub 리포지토리 (기본값: ${REPO})
+  --bin-dir <dir>               실행 스크립트 설치 경로 (기본값: ~/.local/bin)
+  --completion-dir <dir>        자동완성 설치 경로 (기본값: ~/.local/share/bash-completion/completions)
+  --dry-run                     실제 변경 없이 실행 계획만 시뮬레이션 출력
+  --yes                         확인 프롬프트 없이 자동 진행
+  --version                     버전 정보 출력
+  --help                        도움말 출력
+
+환경변수:
+  GITHUB_TOKEN                  설정 시 GitHub API 요청에 Bearer 인증 헤더 사용
+
+사용 예시:
+  ${SCRIPT_NAME}
+  ${SCRIPT_NAME} --list
+  ${SCRIPT_NAME} --all --yes
+  ${SCRIPT_NAME} --category env,git
+  ${SCRIPT_NAME} --script dev-env-setup,git/git-log
+  ${SCRIPT_NAME} --uninstall git-log
+  ${SCRIPT_NAME} --init
+  ${SCRIPT_NAME} --dry-run --all
+EOF
+}
+
+require_dependencies() {
+    if ! command -v curl >/dev/null 2>&1; then
+        log_err "'curl' 명령어를 찾을 수 없습니다. curl을 먼저 설치해 주세요."
+        exit 1
+    fi
+
+    if ! command -v jq >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        log_err "JSON 파싱을 위해 'jq' 또는 'python3' 중 하나가 필요합니다."
+        exit 1
+    fi
+}
+
+split_csv_into_array() {
+    local csv="$1"
+    local -n target_arr="$2"
+    local IFS=','
+    local item
+    for item in ${csv}; do
+        item="${item#"${item%%[![:space:]]*}"}"
+        item="${item%"${item##*[![:space:]]}"}"
+        if [[ -n "${item}" ]]; then
+            target_arr+=("${item}")
+        fi
+    done
+}
+
+confirm_action() {
+    local message="$1"
+    if [[ "${AUTO_YES}" == true || "${DRY_RUN}" == true ]]; then
+        return 0
+    fi
+
+    if [[ ! -r /dev/tty ]]; then
+        log_err "대화형 입력을 받을 수 없는 환경입니다. '--yes' 옵션을 함께 사용해 주세요."
+        exit 1
+    fi
+
+    local answer
+    printf "%s [y/N]: " "${message}" > /dev/tty
+    read -r answer < /dev/tty
+    case "${answer}" in
+        y|Y|yes|YES) return 0 ;;
+        *)
+            log_info "작업을 취소했습니다."
+            exit 0
+            ;;
+    esac
+}
+
+check_path_notice() {
+    case ":${PATH}:" in
+        *":${BIN_DIR}:"*) ;;
+        *)
+            printf "\n"
+            log_warn "'${BIN_DIR}' 경로가 현재 PATH에 포함되어 있지 않습니다."
+            log_info "~/.bashrc에 아래 구문을 추가한 뒤 'source ~/.bashrc'를 실행하세요:"
+            printf "  export PATH=\"\$HOME/.local/bin:\$PATH\"\n"
+            ;;
+    esac
+}
+
+# ==============================================================================
+# GitHub 통신 및 카탈로그 파싱
+# ==============================================================================
+
+curl_github_api() {
+    local url="$1"
+    local args=(
+        -fsSL
+        -H "Accept: application/vnd.github+json"
+        -H "User-Agent: ${SCRIPT_NAME}/${SCRIPT_VERSION}"
+    )
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    fi
+    curl "${args[@]}" "${url}"
+}
+
+curl_raw_file() {
+    local repo_path="$1"
+    local dest_file="$2"
+    local url="https://raw.githubusercontent.com/${REPO}/${BRANCH}/${repo_path}"
+    local args=(
+        -fsSL
+        -H "User-Agent: ${SCRIPT_NAME}/${SCRIPT_VERSION}"
+        -o "${dest_file}"
+    )
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    fi
+    curl "${args[@]}" "${url}"
+}
+
+extract_blob_paths() {
+    local json_file="$1"
+    if command -v jq >/dev/null 2>&1; then
+        jq -r '.tree[]? | select(.type == "blob") | .path' "${json_file}"
+    else
+        python3 - "${json_file}" <<'PYEOF'
+import json
+import sys
+
+with open(sys.argv[1], "r", encoding="utf-8") as fp:
+    data = json.load(fp)
+
+for item in data.get("tree", []):
+    if item.get("type") == "blob" and "path" in item:
+        print(item["path"])
+PYEOF
+    fi
+}
+
+is_ignored_filename() {
+    local name="$1"
+    case "${name}" in
+        .*|*.md|*.MD|*.txt|*.json|*.yml|*.yaml|LICENSE|LICENSE.*)
+            return 0
+            ;;
+        *)
+            return 1
+            ;;
+    esac
+}
+
+save_catalog_cache() {
+    if [[ "${DRY_RUN}" == true ]]; then
+        return 0
+    fi
+
+    mkdir -p "${CACHE_DIR}" 2>/dev/null || return 0
+    local tmp_cache="${CACHE_FILE}.tmp.$$"
+    : > "${tmp_cache}"
+    local key
+    for key in "${CATALOG_KEYS[@]}"; do
+        printf "%s\t%s\n" "${SCRIPT_CATEGORY[${key}]}" "${SCRIPT_BASENAME[${key}]}" >> "${tmp_cache}"
+    done
+    mv -f "${tmp_cache}" "${CACHE_FILE}" 2>/dev/null || rm -f "${tmp_cache}"
+}
+
+fetch_catalog() {
+    ensure_tmp_dir
+    local api_url="https://api.github.com/repos/${REPO}/git/trees/${BRANCH}?recursive=1"
+    local json_file="${TMP_DIR}/tree.json"
+
+    log_info "원격 리포지토리 목록 조회 중: ${REPO} (${BRANCH})"
+    if ! curl_github_api "${api_url}" > "${json_file}"; then
+        log_err "GitHub API 조회에 실패했습니다: ${api_url}"
+        log_err "리포지토리(${REPO}), 브랜치(${BRANCH}), 네트워크 상태 또는 API Rate Limit(GITHUB_TOKEN)을 확인해 주세요."
+        exit 1
+    fi
+
+    local raw_paths=()
+    mapfile -t raw_paths < <(extract_blob_paths "${json_file}" | LC_ALL=C sort)
+
+    local path seg1 seg2 seg3 rest key
+    for path in "${raw_paths[@]}"; do
+        # <category>/<script>/<file> (정확히 3단계 깊이)만 처리
+        IFS='/' read -r seg1 seg2 seg3 rest <<< "${path}"
+        if [[ -z "${seg1}" || -z "${seg2}" || -z "${seg3}" || -n "${rest}" ]]; then
+            continue
+        fi
+
+        # 숨김 폴더/파일 제외
+        if [[ "${seg1}" == .* || "${seg2}" == .* ]]; then
+            continue
+        fi
+
+        # 자동완성 파일 매핑: <category>/<script>/<script>.completion
+        if [[ "${seg3}" == "${seg2}.completion" ]]; then
+            key="${seg1}/${seg2}"
+            COMP_PATH["${key}"]="${path}"
+            continue
+        fi
+
+        # 문서/메타 파일 제외
+        if is_ignored_filename "${seg3}"; then
+            continue
+        fi
+
+        # 실행 스크립트 매핑: <category>/<script>/<script>
+        if [[ "${seg3}" == "${seg2}" ]]; then
+            key="${seg1}/${seg2}"
+            CATALOG_KEYS+=("${key}")
+            SCRIPT_PATH["${key}"]="${path}"
+            SCRIPT_CATEGORY["${key}"]="${seg1}"
+            SCRIPT_BASENAME["${key}"]="${seg2}"
+            if [[ -z "${CATEGORY_SEEN[${seg1}]+x}" ]]; then
+                CATEGORY_SEEN["${seg1}"]=1
+                CATEGORIES+=("${seg1}")
+            fi
+        fi
+    done
+
+    if [[ ${#CATALOG_KEYS[@]} -eq 0 ]]; then
+        log_warn "원격 리포지토리(${REPO}@${BRANCH})에서 '<category>/<script>/<script>' 형식의 스크립트를 찾지 못했습니다."
+    else
+        save_catalog_cache
+    fi
+}
+
+# ==============================================================================
+# 목록 출력
+# ==============================================================================
+
+print_catalog_list() {
+    log_section "원격 스크립트 목록 (${REPO} @ ${BRANCH})"
+
+    if [[ ${#CATALOG_KEYS[@]} -eq 0 ]]; then
+        log_info "설치 가능한 스크립트가 없습니다."
+        return 0
+    fi
+
+    local cat key name comp_mark status_mark
+    for cat in "${CATEGORIES[@]}"; do
+        printf "\n${C_BOLD}[%s]${C_RESET}\n" "${cat}"
+        for key in "${CATALOG_KEYS[@]}"; do
+            if [[ "${SCRIPT_CATEGORY[${key}]}" != "${cat}" ]]; then
+                continue
+            fi
+            name="${SCRIPT_BASENAME[${key}]}"
+            if [[ -n "${COMP_PATH[${key}]+x}" ]]; then
+                comp_mark="completion"
+            else
+                comp_mark="-"
+            fi
+
+            if [[ -x "${BIN_DIR}/${name}" ]]; then
+                status_mark="${C_GREEN}installed${C_RESET}"
+            else
+                status_mark="not installed"
+            fi
+
+            printf "  - %-26s %-12s (%b)\n" "${key}" "[${comp_mark}]" "${status_mark}"
+        done
+    done
+
+    printf "\n"
+    log_info "설치 경로: ${BIN_DIR}"
+    log_info "자동완성 경로: ${COMPLETION_DIR}"
+}
+
+# ==============================================================================
+# 설치 대상 해석 및 설치/제거 실행
+# ==============================================================================
+
+resolve_script_token() {
+    local token="$1"
+    local matches=()
+    local key
+
+    if [[ "${token}" == */* ]]; then
+        if [[ -n "${SCRIPT_PATH[${token}]+x}" ]]; then
+            printf "%s\n" "${token}"
+            return 0
+        fi
+        log_err "스크립트를 찾을 수 없습니다: '${token}'"
+        return 1
+    fi
+
+    for key in "${CATALOG_KEYS[@]}"; do
+        if [[ "${SCRIPT_BASENAME[${key}]}" == "${token}" ]]; then
+            matches+=("${key}")
+        fi
+    done
+
+    if [[ ${#matches[@]} -eq 0 ]]; then
+        log_err "스크립트를 찾을 수 없습니다: '${token}'"
+        return 1
+    elif [[ ${#matches[@]} -gt 1 ]]; then
+        log_err "'${token}'과 일치하는 스크립트가 여러 폴더에 존재합니다: ${matches[*]}"
+        log_err "'<category>/<script>' 형식으로 정확히 지정해 주세요."
+        return 1
+    fi
+
+    printf "%s\n" "${matches[0]}"
+}
+
+install_keys() {
+    local keys=("$@")
+    if [[ ${#keys[@]} -eq 0 ]]; then
+        log_warn "설치할 대상 스크립트가 없습니다."
+        return 0
+    fi
+
+    # 중복 제거 (입력 순서 유지)
+    local unique_keys=()
+    local -A seen=()
+    local key
+    for key in "${keys[@]}"; do
+        if [[ -z "${seen[${key}]+x}" ]]; then
+            seen["${key}"]=1
+            unique_keys+=("${key}")
+        fi
+    done
+
+    log_section "설치 계획 (${#unique_keys[@]}개)"
+    local name
+    for key in "${unique_keys[@]}"; do
+        name="${SCRIPT_BASENAME[${key}]}"
+        if [[ -n "${COMP_PATH[${key}]+x}" ]]; then
+            printf "  - %-26s -> %s (+ completion)\n" "${key}" "${BIN_DIR}/${name}"
+        else
+            printf "  - %-26s -> %s\n" "${key}" "${BIN_DIR}/${name}"
+        fi
+    done
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "\n"
+        log_info "[DRY-RUN] 실제 파일은 변경되지 않았습니다."
+        return 0
+    fi
+
+    printf "\n"
+    confirm_action "위 ${#unique_keys[@]}개의 스크립트를 설치하시겠습니까?"
+
+    ensure_tmp_dir
+    mkdir -p "${BIN_DIR}" "${COMPLETION_DIR}"
+
+    local installed_count=0
+    local failed_count=0
+    local comp_installed=false
+    local tmp_script tmp_comp
+
+    for key in "${unique_keys[@]}"; do
+        name="${SCRIPT_BASENAME[${key}]}"
+        tmp_script="${TMP_DIR}/${name}.bin"
+
+        if curl_raw_file "${SCRIPT_PATH[${key}]}" "${tmp_script}"; then
+            install -m 755 "${tmp_script}" "${BIN_DIR}/${name}"
+            log_ok "설치 완료: ${BIN_DIR}/${name}"
+            ((installed_count += 1))
+        else
+            log_err "다운로드 실패: ${SCRIPT_PATH[${key}]}"
+            ((failed_count += 1))
+            continue
+        fi
+
+        if [[ -n "${COMP_PATH[${key}]+x}" ]]; then
+            tmp_comp="${TMP_DIR}/${name}.completion"
+            if curl_raw_file "${COMP_PATH[${key}]}" "${tmp_comp}"; then
+                install -m 644 "${tmp_comp}" "${COMPLETION_DIR}/${name}"
+                log_ok "자동완성 설치: ${COMPLETION_DIR}/${name}"
+                comp_installed=true
+            else
+                log_warn "자동완성 파일 다운로드 실패: ${COMP_PATH[${key}]}"
+            fi
+        fi
+    done
+
+    printf "\n"
+    log_section "설치 결과 요약"
+    log_info "성공: ${installed_count}개 / 실패: ${failed_count}개"
+    if [[ "${comp_installed}" == true ]]; then
+        log_info "새 터미널을 열거나 'source ${COMPLETION_DIR}/<스크립트명>'을 실행하면 자동완성이 적용됩니다."
+    fi
+    check_path_notice
+
+    if [[ ${failed_count} -gt 0 ]]; then
+        exit 1
+    fi
+}
+
+run_uninstall() {
+    local targets=("$@")
+    if [[ ${#targets[@]} -eq 0 ]]; then
+        log_err "제거할 스크립트 이름을 지정해 주세요."
+        exit 1
+    fi
+
+    log_section "제거 계획"
+    local raw_name name bin_path comp_path
+    local names=()
+    local -A seen=()
+
+    for raw_name in "${targets[@]}"; do
+        # category/script 형식이 들어와도 basename 추출
+        name="${raw_name##*/}"
+        if [[ -z "${name}" || -n "${seen[${name}]+x}" ]]; then
+            continue
+        fi
+        seen["${name}"]=1
+        names+=("${name}")
+
+        bin_path="${BIN_DIR}/${name}"
+        comp_path="${COMPLETION_DIR}/${name}"
+        printf "  - %s\n" "${name}"
+        [[ -e "${bin_path}" || -L "${bin_path}" ]] && printf "      삭제 예정: %s\n" "${bin_path}"
+        [[ -e "${comp_path}" || -L "${comp_path}" ]] && printf "      삭제 예정: %s\n" "${comp_path}"
+    done
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        printf "\n"
+        log_info "[DRY-RUN] 실제 파일은 삭제되지 않았습니다."
+        return 0
+    fi
+
+    printf "\n"
+    confirm_action "지정한 스크립트 및 자동완성 파일을 제거하시겠습니까?"
+
+    local removed_any=false
+    for name in "${names[@]}"; do
+        bin_path="${BIN_DIR}/${name}"
+        comp_path="${COMPLETION_DIR}/${name}"
+
+        if [[ -e "${bin_path}" || -L "${bin_path}" ]]; then
+            rm -f "${bin_path}"
+            log_ok "삭제 완료: ${bin_path}"
+            removed_any=true
+        else
+            log_warn "설치된 스크립트를 찾을 수 없습니다: ${bin_path}"
+        fi
+
+        if [[ -e "${comp_path}" || -L "${comp_path}" ]]; then
+            rm -f "${comp_path}"
+            log_ok "자동완성 삭제 완료: ${comp_path}"
+            removed_any=true
+        fi
+    done
+
+    if [[ "${removed_any}" == false ]]; then
+        log_info "삭제된 파일이 없습니다."
+    fi
+}
+
+run_init() {
+    log_section "${SCRIPT_NAME} 초기화 (자체 설치/업데이트)"
+    log_info "대상 스크립트 경로: ${BIN_DIR}/${SCRIPT_NAME}"
+    log_info "대상 자동완성 경로: ${COMPLETION_DIR}/${SCRIPT_NAME}"
+
+    if [[ "${DRY_RUN}" == true ]]; then
+        log_info "[DRY-RUN] ${SCRIPT_NAME} 및 자동완성 파일을 설치/업데이트합니다."
+        return 0
+    fi
+
+    ensure_tmp_dir
+    mkdir -p "${BIN_DIR}" "${COMPLETION_DIR}"
+
+    local tmp_self="${TMP_DIR}/${SCRIPT_NAME}"
+    local tmp_comp="${TMP_DIR}/${SCRIPT_NAME}.completion"
+    local self_dir=""
+
+    if [[ -n "${BASH_SOURCE[0]:-}" && -f "${BASH_SOURCE[0]}" ]]; then
+        self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    fi
+
+    if curl_raw_file "${SCRIPT_NAME}" "${tmp_self}" 2>/dev/null; then
+        install -m 755 "${tmp_self}" "${BIN_DIR}/${SCRIPT_NAME}"
+        log_ok "원격에서 설치 완료: ${BIN_DIR}/${SCRIPT_NAME}"
+    elif [[ -n "${self_dir}" && -f "${self_dir}/${SCRIPT_NAME}" ]]; then
+        log_warn "원격(${REPO}@${BRANCH})에서 '${SCRIPT_NAME}'을 찾지 못해 로컬 파일로 설치합니다."
+        install -m 755 "${self_dir}/${SCRIPT_NAME}" "${BIN_DIR}/${SCRIPT_NAME}"
+        log_ok "로컬에서 설치 완료: ${BIN_DIR}/${SCRIPT_NAME}"
+    else
+        log_err "'${SCRIPT_NAME}' 다운로드에 실패했습니다."
+        exit 1
+    fi
+
+    if curl_raw_file "${SCRIPT_NAME}.completion" "${tmp_comp}" 2>/dev/null; then
+        install -m 644 "${tmp_comp}" "${COMPLETION_DIR}/${SCRIPT_NAME}"
+        log_ok "원격에서 자동완성 설치 완료: ${COMPLETION_DIR}/${SCRIPT_NAME}"
+    elif [[ -n "${self_dir}" && -f "${self_dir}/${SCRIPT_NAME}.completion" ]]; then
+        log_warn "원격에서 '${SCRIPT_NAME}.completion'을 찾지 못해 로컬 파일로 설치합니다."
+        install -m 644 "${self_dir}/${SCRIPT_NAME}.completion" "${COMPLETION_DIR}/${SCRIPT_NAME}"
+        log_ok "로컬에서 자동완성 설치 완료: ${COMPLETION_DIR}/${SCRIPT_NAME}"
+    else
+        log_warn "자동완성 파일(${SCRIPT_NAME}.completion)을 설치하지 못했습니다."
+    fi
+
+    check_path_notice
+    log_info "자동완성을 즉시 적용하려면 'source ${COMPLETION_DIR}/${SCRIPT_NAME}'을 실행하세요."
+}
+
+# ==============================================================================
+# 대화형 모드
+# ==============================================================================
+
+parse_index_selection() {
+    local input="$1"
+    local max_idx="$2"
+    local -n out_indices="$3"
+
+    local normalized="${input//,/ }"
+    local token
+    for token in ${normalized}; do
+        if [[ ! "${token}" =~ ^[0-9]+$ ]] || (( token < 1 || token > max_idx )); then
+            log_err "유효하지 않은 번호입니다: '${token}' (허용 범위: 1~${max_idx})"
+            return 1
+        fi
+        out_indices+=("${token}")
+    done
+
+    if [[ ${#out_indices[@]} -eq 0 ]]; then
+        log_err "선택된 항목이 없습니다."
+        return 1
+    fi
+    return 0
+}
+
+run_interactive() {
+    if [[ ! -r /dev/tty ]]; then
+        log_err "대화형 모드는 터미널(TTY)이 필요합니다. '--list', '--all', '--category', '--script' 옵션을 사용해 주세요."
+        exit 1
+    fi
+
+    if [[ ${#CATALOG_KEYS[@]} -eq 0 ]]; then
+        log_warn "설치 가능한 스크립트가 없어 대화형 모드를 종료합니다."
+        return 0
+    fi
+
+    print_catalog_list
+
+    while true; do
+        printf "\n${C_BOLD}설치 방식을 선택하세요:${C_RESET}\n" > /dev/tty
+        printf "  1) 전체 스크립트 설치\n" > /dev/tty
+        printf "  2) 폴더(카테고리)별 설치\n" > /dev/tty
+        printf "  3) 스크립트별 선택 설치\n" > /dev/tty
+        printf "  4) 목록 다시 보기\n" > /dev/tty
+        printf "  q) 종료\n" > /dev/tty
+        printf "선택: " > /dev/tty
+
+        local choice
+        read -r choice < /dev/tty
+
+        case "${choice}" in
+            1)
+                install_keys "${CATALOG_KEYS[@]}"
+                return 0
+                ;;
+            2)
+                printf "\n${C_BOLD}폴더(카테고리) 목록:${C_RESET}\n" > /dev/tty
+                local i
+                for (( i = 0; i < ${#CATEGORIES[@]}; i++ )); do
+                    printf "  %2d) %s\n" "$((i + 1))" "${CATEGORIES[${i}]}" > /dev/tty
+                done
+                printf "설치할 폴더 번호 입력 (공백 또는 콤마 구분, 예: 1 2): " > /dev/tty
+                local cat_input
+                read -r cat_input < /dev/tty
+
+                local indices=()
+                if ! parse_index_selection "${cat_input}" "${#CATEGORIES[@]}" indices; then
+                    continue
+                fi
+
+                local target_keys=()
+                local idx cat key
+                for idx in "${indices[@]}"; do
+                    cat="${CATEGORIES[$((idx - 1))]}"
+                    for key in "${CATALOG_KEYS[@]}"; do
+                        if [[ "${SCRIPT_CATEGORY[${key}]}" == "${cat}" ]]; then
+                            target_keys+=("${key}")
+                        fi
+                    done
+                done
+                install_keys "${target_keys[@]}"
+                return 0
+                ;;
+            3)
+                printf "\n${C_BOLD}스크립트 목록:${C_RESET}\n" > /dev/tty
+                local j key
+                for (( j = 0; j < ${#CATALOG_KEYS[@]}; j++ )); do
+                    key="${CATALOG_KEYS[${j}]}"
+                    printf "  %2d) %s\n" "$((j + 1))" "${key}" > /dev/tty
+                done
+                printf "설치할 스크립트 번호 입력 (공백 또는 콤마 구분, 예: 1,3): " > /dev/tty
+                local script_input
+                read -r script_input < /dev/tty
+
+                local indices=()
+                if ! parse_index_selection "${script_input}" "${#CATALOG_KEYS[@]}" indices; then
+                    continue
+                fi
+
+                local target_keys=()
+                local idx
+                for idx in "${indices[@]}"; do
+                    target_keys+=("${CATALOG_KEYS[$((idx - 1))]}")
+                done
+                install_keys "${target_keys[@]}"
+                return 0
+                ;;
+            4)
+                print_catalog_list
+                ;;
+            q|Q)
+                log_info "종료합니다."
+                return 0
+                ;;
+            *)
+                log_warn "올바른 메뉴 번호를 입력해 주세요."
+                ;;
+        esac
+    done
+}
+
+# ==============================================================================
+# 인자 파싱 및 메인 엔트리포인트
+# ==============================================================================
+
+set_mode() {
+    local new_mode="$1"
+    if [[ -n "${MODE}" && "${MODE}" != "${new_mode}" ]]; then
+        # --category와 --script는 함께 사용 허용
+        if [[ ("${MODE}" == "select" && "${new_mode}" == "select") ]]; then
+            return 0
+        fi
+        log_err "서로 충돌하는 실행 모드 옵션이 함께 지정되었습니다."
+        exit 1
+    fi
+    MODE="${new_mode}"
+}
+
+parse_args() {
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --list)
+                set_mode "list"
+                shift
+                ;;
+            --all)
+                set_mode "all"
+                shift
+                ;;
+            --interactive)
+                set_mode "interactive"
+                shift
+                ;;
+            --init)
+                set_mode "init"
+                shift
+                ;;
+            --category)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--category' 옵션에는 하나 이상의 폴더명이 필요합니다."
+                    exit 1
+                fi
+                set_mode "select"
+                split_csv_into_array "$2" SELECTED_CATEGORIES
+                shift 2
+                ;;
+            --script)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--script' 옵션에는 하나 이상의 스크립트명이 필요합니다."
+                    exit 1
+                fi
+                set_mode "select"
+                split_csv_into_array "$2" SELECTED_SCRIPTS
+                shift 2
+                ;;
+            --uninstall)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--uninstall' 옵션에는 제거할 스크립트명이 필요합니다."
+                    exit 1
+                fi
+                set_mode "uninstall"
+                split_csv_into_array "$2" UNINSTALL_TARGETS
+                shift 2
+                ;;
+            --branch)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--branch' 옵션에는 브랜치명이 필요합니다."
+                    exit 1
+                fi
+                BRANCH="$2"
+                shift 2
+                ;;
+            --repo)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--repo' 옵션에는 'owner/repo' 형식의 값이 필요합니다."
+                    exit 1
+                fi
+                REPO="$2"
+                shift 2
+                ;;
+            --bin-dir)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--bin-dir' 옵션에는 디렉터리 경로가 필요합니다."
+                    exit 1
+                fi
+                BIN_DIR="$2"
+                shift 2
+                ;;
+            --completion-dir)
+                if [[ $# -lt 2 || -z "$2" ]]; then
+                    log_err "'--completion-dir' 옵션에는 디렉터리 경로가 필요합니다."
+                    exit 1
+                fi
+                COMPLETION_DIR="$2"
+                shift 2
+                ;;
+            --dry-run)
+                DRY_RUN=true
+                shift
+                ;;
+            --yes)
+                AUTO_YES=true
+                shift
+                ;;
+            --version)
+                print_version
+                exit 0
+                ;;
+            --help)
+                print_help
+                exit 0
+                ;;
+            *)
+                log_err "알 수 없는 옵션입니다: '$1'"
+                printf "도움말을 보려면 '%s --help'를 실행하세요.\n" "${SCRIPT_NAME}" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    if [[ -z "${MODE}" ]]; then
+        MODE="interactive"
+    fi
+}
+
+main() {
+    parse_args "$@"
+
+    case "${MODE}" in
+        init)
+            if ! command -v curl >/dev/null 2>&1; then
+                log_err "'curl' 명령어를 찾을 수 없습니다."
+                exit 1
+            fi
+            run_init
+            return 0
+            ;;
+        uninstall)
+            run_uninstall "${UNINSTALL_TARGETS[@]}"
+            return 0
+            ;;
+    esac
+
+    require_dependencies
+    fetch_catalog
+
+    case "${MODE}" in
+        list)
+            print_catalog_list
+            ;;
+        all)
+            install_keys "${CATALOG_KEYS[@]}"
+            ;;
+        interactive)
+            run_interactive
+            ;;
+        select)
+            local target_keys=()
+            local cat key token resolved
+
+            for cat in "${SELECTED_CATEGORIES[@]}"; do
+                if [[ -z "${CATEGORY_SEEN[${cat}]+x}" ]]; then
+                    log_err "존재하지 않는 폴더(카테고리)입니다: '${cat}'"
+                    log_info "사용 가능한 폴더: ${CATEGORIES[*]:-(없음)}"
+                    exit 1
+                fi
+                for key in "${CATALOG_KEYS[@]}"; do
+                    if [[ "${SCRIPT_CATEGORY[${key}]}" == "${cat}" ]]; then
+                        target_keys+=("${key}")
+                    fi
+                done
+            done
+
+            for token in "${SELECTED_SCRIPTS[@]}"; do
+                resolved="$(resolve_script_token "${token}")" || exit 1
+                target_keys+=("${resolved}")
+            done
+
+            install_keys "${target_keys[@]}"
+            ;;
+    esac
+}
+
+main "$@"

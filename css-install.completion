@@ -1,0 +1,85 @@
+# bash completion for css-install
+
+_css_install_csv_complete() {
+    local cur="$1"
+    shift
+    local items=("$@")
+
+    local prefix=""
+    local current_token="${cur}"
+    if [[ "${cur}" == *,* ]]; then
+        prefix="${cur%,*},"
+        current_token="${cur##*,}"
+    fi
+
+    local candidates=()
+    local item
+    for item in "${items[@]}"; do
+        if [[ "${item}" == "${current_token}"* ]] && [[ ",${prefix}" != *",${item},"* ]]; then
+            candidates+=("${prefix}${item}")
+        fi
+    done
+
+    COMPREPLY=("${candidates[@]}")
+    compopt -o nospace 2>/dev/null || true
+}
+
+_css_install_completions() {
+    local cur prev
+    cur="${COMP_WORDS[COMP_CWORD]}"
+    prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    local opts="--list --all --category --script --interactive --uninstall --init --branch --repo --bin-dir --completion-dir --dry-run --yes --version --help"
+    local cache_file="${XDG_CACHE_HOME:-${HOME}/.cache}/css-install/catalog.tsv"
+
+    case "${prev}" in
+        --category)
+            local cats=()
+            if [[ -r "${cache_file}" ]]; then
+                mapfile -t cats < <(cut -f1 "${cache_file}" | LC_ALL=C sort -u)
+            fi
+            _css_install_csv_complete "${cur}" "${cats[@]}"
+            return 0
+            ;;
+        --script)
+            local scripts=()
+            if [[ -r "${cache_file}" ]]; then
+                mapfile -t scripts < <(awk -F'\t' '{print $1 "/" $2; print $2}' "${cache_file}" | LC_ALL=C sort -u)
+            fi
+            _css_install_csv_complete "${cur}" "${scripts[@]}"
+            return 0
+            ;;
+        --uninstall)
+            local installed=()
+            local bin_dir="${HOME}/.local/bin"
+            if [[ -d "${bin_dir}" ]]; then
+                local f base
+                for f in "${bin_dir}"/*; do
+                    [[ -e "${f}" ]] || continue
+                    base="${f##*/}"
+                    [[ "${base}" == "css-install" ]] && continue
+                    installed+=("${base}")
+                done
+            fi
+            _css_install_csv_complete "${cur}" "${installed[@]}"
+            return 0
+            ;;
+        --branch)
+            COMPREPLY=( $(compgen -W "main master develop" -- "${cur}") )
+            return 0
+            ;;
+        --bin-dir|--completion-dir)
+            COMPREPLY=( $(compgen -d -- "${cur}") )
+            compopt -o filenames 2>/dev/null || true
+            return 0
+            ;;
+        --repo)
+            COMPREPLY=( $(compgen -W "rebri99/custom-shell-script" -- "${cur}") )
+            return 0
+            ;;
+    esac
+
+    COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+}
+
+complete -F _css_install_completions css-install
