@@ -19,19 +19,29 @@ Ubuntu 개발환경을 일괄 또는 모듈 단위로 자동 설치·초기화�
 
 ## 적용 방법
 
-### 1. 실행 파일 등록
+### 1. 자동 설치 (`css-install`)
 
-저장소 루트의 `~/bin` `PATH` 설정을 따르는 경우, 아래와 같이 실행 권한을 부여하고 심볼릭 링크(또는 복사)로 등록합니다.
+`css-install`이 설치되어 있다면 아래 명령으로 실행 스크립트(`~/.local/bin/dev-env-setup`)와 Bash 자동완성 파일(`~/.local/share/bash-completion/completions/dev-env-setup`)을 한 번에 설치할 수 있습니다.
+
+```bash
+css-install --script dev-env-setup
+```
+
+`css-install` 초기 설치 및 사용법은 저장소 루트 [README.md](../../README.md)를 참고하세요.
+
+### 2. 수동 등록 (실행 파일)
+
+저장소 루트의 `~/.local/bin` 경로 규칙을 따라 실행 권한을 부여하고 심볼릭 링크(또는 복사)로 등록합니다.
 
 ```bash
 chmod +x /path/to/custom-shell-script/env/dev-env-setup/dev-env-setup
-mkdir -p ~/bin
-ln -sf /path/to/custom-shell-script/env/dev-env-setup/dev-env-setup ~/bin/dev-env-setup
+mkdir -p ~/.local/bin
+ln -sf /path/to/custom-shell-script/env/dev-env-setup/dev-env-setup ~/.local/bin/dev-env-setup
 ```
 
-> `~/bin`이 `PATH`에 등록되어 있지 않다면 `~/.bashrc`에 `export PATH="$PATH:$HOME/bin"`을 추가한 뒤 `source ~/.bashrc`를 실행하세요.
+> `~/.local/bin`이 `PATH`에 등록되어 있지 않다면 `~/.bashrc`에 `export PATH="$HOME/.local/bin:$PATH"`를 추가한 뒤 `source ~/.bashrc`를 실행하세요.
 
-### 2. Bash 자동완성 등록
+### 3. 수동 등록 (Bash 자동완성)
 
 ```bash
 mkdir -p ~/.local/share/bash-completion/completions

@@ -10,5 +10,6 @@
 
 ## 공통 안내
 
-- 각 스크립트의 실행 권한 부여 및 `~/bin` 등록 방법은 저장소 루트 [README.md](../README.md)와 각 하위 디렉터리의 문서를 참고하세요.
-- 새로운 개발환경 스크립트를 추가할 때는 하위 디렉터리를 생성한 뒤 `README.md`를 작성하고, 위 스크립트 목록 표에 항목을 추가합니다.
+- 실행 스크립트는 `~/.local/bin/<script>`, Bash 자동완성 파일(선택)은 `~/.local/share/bash-completion/completions/<script>` 경로에 설치합니다.
+- 자동 설치 도구(`css-install`)를 사용하면 `css-install --category env`로 이 디렉터리의 스크립트를 일괄 설치할 수 있습니다. 자세한 설치 및 `PATH` 설정 방법은 저장소 루트 [README.md](../README.md)를 참고하세요.
+- 새로운 개발환경 스크립트를 추가할 때는 `env/<script>/<script>` 서브디렉터리 패턴(선택: `<script>.completion`, `README.md`)으로 구성하고, 위 스크립트 목록 표에 항목을 추가합니다.
