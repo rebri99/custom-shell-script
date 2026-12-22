@@ -33,6 +33,18 @@ _css_install_completions() {
     local cache_file="${XDG_CACHE_HOME:-${HOME}/.cache}/css-install/catalog.tsv"
 
     case "${prev}" in
+        --list)
+            if [[ "${cur}" == -* ]]; then
+                COMPREPLY=( $(compgen -W "${opts}" -- "${cur}") )
+                return 0
+            fi
+            local cats=()
+            if [[ -r "${cache_file}" ]]; then
+                mapfile -t cats < <(cut -f1 "${cache_file}" | LC_ALL=C sort -u)
+            fi
+            _css_install_csv_complete "${cur}" "${cats[@]}"
+            return 0
+            ;;
         --category)
             local cats=()
             if [[ -r "${cache_file}" ]]; then

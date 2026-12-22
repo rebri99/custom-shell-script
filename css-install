@@ -17,7 +17,9 @@
 #     css-install [옵션]
 # - 실행 예시        :
 #     css-install                                        # 대화형 메뉴 실행
-#     css-install --list                                 # 원격 스크립트 목록 및 설치 상태 조회
+#     css-install --list                                 # 원격 스크립트 전체 목록 및 설치 상태 조회
+#     css-install --list env,git                         # 지정한 폴더(카테고리) 목록만 조회
+#     css-install --list --category git                  # --category 옵션과 조합하여 목록 조회
 #     css-install --all                                  # 전체 스크립트 일괄 설치
 #     css-install --category env,git                     # 특정 폴더(카테고리) 전체 설치
 #     css-install --script dev-env-setup,git/git-log     # 지정한 스크립트만 선택 설치
@@ -28,7 +30,7 @@
 # [Bash 자동완성 파라미터 설명 (Bash Completion Parameter Description)]
 # - 자동완성 파일    : ~/.local/share/bash-completion/completions/css-install
 # - 지원 옵션        :
-#     --list                      : 원격 리포지토리의 폴더별/스크립트별 목록 출력
+#     --list [cat1,cat2]          : 원격 리포지토리의 전체 또는 지정 폴더(카테고리) 목록 출력 (콤마 다중 완성)
 #     --all                       : 전체 스크립트 일괄 설치
 #     --category <cat1,cat2>      : 지정한 폴더(카테고리)의 모든 스크립트 설치 (콤마 다중 완성)
 #     --script <name1,name2>      : 지정한 스크립트만 선택 설치 (콤마 다중 완성)
@@ -87,6 +89,7 @@ if [[ -t 1 ]]; then
     readonly C_BLUE='\033[0;34m'
     readonly C_CYAN='\033[0;36m'
     readonly C_BOLD='\033[1m'
+    readonly C_DIM='\033[2m'
 else
     readonly C_RESET=''
     readonly C_RED=''
@@ -95,6 +98,7 @@ else
     readonly C_BLUE=''
     readonly C_CYAN=''
     readonly C_BOLD=''
+    readonly C_DIM=''
 fi
 
 # ==============================================================================
@@ -132,9 +136,9 @@ GitHub 리포지토리(${REPO})에서 <category>/<script>/<script> 구조의
 쉘 스크립트를 조회하고 기본 경로에 자동 설치·제거합니다.
 
 옵션:
-  --list                        원격 리포지토리의 폴더별/스크립트별 목록 출력
+  --list [cat1,cat2]            원격 리포지토리의 전체 또는 지정 폴더(카테고리) 목록 출력
   --all                         전체 스크립트 일괄 설치
-  --category <cat1,cat2>        지정한 폴더(카테고리)의 모든 스크립트 설치 (콤마 구분)
+  --category <cat1,cat2>        지정한 폴더(카테고리)의 스크립트 설치 (또는 --list와 조합해 필터링)
   --script <name1,name2>        지정한 스크립트만 선택 설치 (콤마 구분, category/name 지원)
   --interactive                 대화형 메뉴 실행 (옵션 미지정 시 기본 동작)
   --uninstall <name1,name2>     설치된 스크립트 및 자동완성 파일 제거 (콤마 구분)
@@ -154,6 +158,9 @@ GitHub 리포지토리(${REPO})에서 <category>/<script>/<script> 구조의
 사용 예시:
   ${SCRIPT_NAME}
   ${SCRIPT_NAME} --list
+  ${SCRIPT_NAME} --list git
+  ${SCRIPT_NAME} --list env,git
+  ${SCRIPT_NAME} --list --category git
   ${SCRIPT_NAME} --all --yes
   ${SCRIPT_NAME} --category env,git
   ${SCRIPT_NAME} --script dev-env-setup,git/git-log
@@ -367,41 +374,154 @@ fetch_catalog() {
 # 목록 출력
 # ==============================================================================
 
-print_catalog_list() {
-    log_section "원격 스크립트 목록 (${REPO} @ ${BRANCH})"
+format_display_path() {
+    local target_path="$1"
+    if [[ "${target_path}" == "${HOME}" ]]; then
+        printf "~"
+    elif [[ "${target_path}" == "${HOME}/"* ]]; then
+        printf "~/%s" "${target_path#"${HOME}/"}"
+    else
+        printf "%s" "${target_path}"
+    fi
+}
 
-    if [[ ${#CATALOG_KEYS[@]} -eq 0 ]]; then
-        log_info "설치 가능한 스크립트가 없습니다."
-        return 0
+make_hr_line() {
+    local width="$1"
+    local line=""
+    printf -v line '%*s' "${width}" ''
+    printf "%s" "${line// /─}"
+}
+
+print_catalog_list() {
+    local filter_cats=("$@")
+    local target_cats=()
+    local cat key name
+
+    if [[ ${#filter_cats[@]} -gt 0 ]]; then
+        local -A filter_seen=()
+        for cat in "${filter_cats[@]}"; do
+            if [[ -z "${CATEGORY_SEEN[${cat}]+x}" ]]; then
+                log_err "존재하지 않는 폴더(카테고리)입니다: '${cat}'"
+                log_info "사용 가능한 폴더: ${CATEGORIES[*]:-(없음)}"
+                exit 1
+            fi
+            if [[ -z "${filter_seen[${cat}]+x}" ]]; then
+                filter_seen["${cat}"]=1
+                target_cats+=("${cat}")
+            fi
+        done
+    else
+        target_cats=("${CATEGORIES[@]}")
     fi
 
-    local cat key name comp_mark status_mark
-    for cat in "${CATEGORIES[@]}"; do
-        printf "\n${C_BOLD}[%s]${C_RESET}\n" "${cat}"
+    local target_keys=()
+    for cat in "${target_cats[@]}"; do
         for key in "${CATALOG_KEYS[@]}"; do
-            if [[ "${SCRIPT_CATEGORY[${key}]}" != "${cat}" ]]; then
-                continue
+            if [[ "${SCRIPT_CATEGORY[${key}]}" == "${cat}" ]]; then
+                target_keys+=("${key}")
             fi
-            name="${SCRIPT_BASENAME[${key}]}"
-            if [[ -n "${COMP_PATH[${key}]+x}" ]]; then
-                comp_mark="completion"
-            else
-                comp_mark="-"
-            fi
-
-            if [[ -x "${BIN_DIR}/${name}" ]]; then
-                status_mark="${C_GREEN}installed${C_RESET}"
-            else
-                status_mark="not installed"
-            fi
-
-            printf "  - %-26s %-12s (%b)\n" "${key}" "[${comp_mark}]" "${status_mark}"
         done
     done
 
+    local total_count="${#target_keys[@]}"
+    local installed_count=0
+    local not_installed_count=0
+
+    for key in "${target_keys[@]}"; do
+        name="${SCRIPT_BASENAME[${key}]}"
+        if [[ -x "${BIN_DIR}/${name}" ]]; then
+            ((installed_count += 1))
+        else
+            ((not_installed_count += 1))
+        fi
+    done
+
     printf "\n"
-    log_info "설치 경로: ${BIN_DIR}"
-    log_info "자동완성 경로: ${COMPLETION_DIR}"
+    if [[ ${#filter_cats[@]} -gt 0 ]]; then
+        local IFS=','
+        local filter_label="${target_cats[*]}"
+        unset IFS
+        printf "${C_BOLD}${C_CYAN}%s${C_RESET}  ${C_DIM}%s (%s)${C_RESET}  ${C_CYAN}[filter: %s]${C_RESET}\n" \
+            "custom-shell-script" "${REPO}" "${BRANCH}" "${filter_label}"
+    else
+        printf "${C_BOLD}${C_CYAN}%s${C_RESET}  ${C_DIM}%s (%s)${C_RESET}\n" \
+            "custom-shell-script" "${REPO}" "${BRANCH}"
+    fi
+
+    if [[ ${total_count} -eq 0 ]]; then
+        printf "${C_DIM}설치 가능한 스크립트가 없습니다.${C_RESET}\n\n"
+        return 0
+    fi
+
+    printf "총 ${C_BOLD}%d${C_RESET}개 스크립트 ${C_DIM}·${C_RESET} ${C_GREEN}%d개 설치됨${C_RESET} ${C_DIM}·${C_RESET} ${C_DIM}%d개 미설치${C_RESET}\n\n" \
+        "${total_count}" "${installed_count}" "${not_installed_count}"
+
+    # 동적 컬럼 폭 계산 (트리 가지 '├─ ' 3칸 + 스크립트명 + 여유 2칸)
+    local script_col_w=18
+    local status_col_w=15
+    local candidate_w
+    for key in "${target_keys[@]}"; do
+        name="${SCRIPT_BASENAME[${key}]}"
+        candidate_w=$(( ${#name} + 5 ))
+        if (( candidate_w > script_col_w )); then
+            script_col_w="${candidate_w}"
+        fi
+    done
+
+    local name_pad_w=$(( script_col_w - 3 ))
+    local table_w=$(( script_col_w + status_col_w ))
+    local inner_hr outer_hr
+    inner_hr="$(make_hr_line "${table_w}")"
+    outer_hr="$(make_hr_line "$(( table_w + 2 ))")"
+
+    printf "  ${C_DIM}%-*s%s${C_RESET}\n" \
+        "${script_col_w}" "SCRIPT" \
+        "STATUS"
+    printf "  ${C_DIM}%s${C_RESET}\n" "${inner_hr}"
+
+    local cat_keys=() idx last_idx branch_glyph
+    local status_text status_color
+    for cat in "${target_cats[@]}"; do
+        cat_keys=()
+        for key in "${target_keys[@]}"; do
+            if [[ "${SCRIPT_CATEGORY[${key}]}" == "${cat}" ]]; then
+                cat_keys+=("${key}")
+            fi
+        done
+
+        printf "  ${C_BOLD}${C_BLUE}%s${C_RESET} ${C_DIM}(%d)${C_RESET}\n" \
+            "${cat}" "${#cat_keys[@]}"
+
+        last_idx=$(( ${#cat_keys[@]} - 1 ))
+        for (( idx = 0; idx <= last_idx; idx++ )); do
+            key="${cat_keys[${idx}]}"
+            name="${SCRIPT_BASENAME[${key}]}"
+
+            if (( idx == last_idx )); then
+                branch_glyph="└─ "
+            else
+                branch_glyph="├─ "
+            fi
+
+            if [[ -x "${BIN_DIR}/${name}" ]]; then
+                status_text="● installed"
+                status_color="${C_GREEN}"
+            else
+                status_text="○ not installed"
+                status_color="${C_DIM}"
+            fi
+
+            printf "  ${C_DIM}%s${C_RESET}%-*s${status_color}%s${C_RESET}\n" \
+                "${branch_glyph}" \
+                "${name_pad_w}" "${name}" \
+                "${status_text}"
+        done
+        printf "\n"
+    done
+
+    printf "${C_DIM}%s${C_RESET}\n" "${outer_hr}"
+    printf "  ${C_DIM}%-12s${C_RESET}%s\n" "Bin" "$(format_display_path "${BIN_DIR}")"
+    printf "  ${C_DIM}%-12s${C_RESET}%s\n" "Completion" "$(format_display_path "${COMPLETION_DIR}")"
 }
 
 # ==============================================================================
@@ -778,8 +898,17 @@ parse_args() {
     while [[ $# -gt 0 ]]; do
         case "$1" in
             --list)
-                set_mode "list"
-                shift
+                if [[ "${MODE}" == "select" && ${#SELECTED_SCRIPTS[@]} -eq 0 ]]; then
+                    MODE="list"
+                else
+                    set_mode "list"
+                fi
+                if [[ $# -ge 2 && -n "$2" && "$2" != -* ]]; then
+                    split_csv_into_array "$2" SELECTED_CATEGORIES
+                    shift 2
+                else
+                    shift
+                fi
                 ;;
             --all)
                 set_mode "all"
@@ -798,7 +927,9 @@ parse_args() {
                     log_err "'--category' 옵션에는 하나 이상의 폴더명이 필요합니다."
                     exit 1
                 fi
-                set_mode "select"
+                if [[ "${MODE}" != "list" ]]; then
+                    set_mode "select"
+                fi
                 split_csv_into_array "$2" SELECTED_CATEGORIES
                 shift 2
                 ;;
@@ -904,7 +1035,7 @@ main() {
 
     case "${MODE}" in
         list)
-            print_catalog_list
+            print_catalog_list "${SELECTED_CATEGORIES[@]}"
             ;;
         all)
             install_keys "${CATALOG_KEYS[@]}"

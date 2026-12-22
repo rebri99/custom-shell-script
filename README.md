@@ -63,8 +63,13 @@ export PATH="$HOME/.local/bin:$PATH"
 # 대화형 메뉴로 전체 / 폴더별 / 스크립트별 선택 설치
 css-install
 
-# 원격 스크립트 목록 및 로컬 설치 여부 확인
+# 원격 스크립트 전체 목록 및 로컬 설치 여부 확인
 css-install --list
+
+# 특정 폴더(카테고리) 목록만 필터링 조회
+css-install --list git
+css-install --list env,git
+css-install --list --category git
 
 # 전체 스크립트 일괄 설치
 css-install --all
