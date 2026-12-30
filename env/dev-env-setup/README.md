@@ -117,7 +117,7 @@ dev-env-setup --list
 | `arcmenu` | ArcMenu GNOME 확장 (`arcmenu@arcmenu.com`) | APT (`gnome-tweaks`, `gnome-shell-extension-manager`, `pipx`) + `gext` | GNOME Shell 감지 시 설치·활성화 요청 |
 | `dash-to-panel` | Dash to Panel GNOME 확장 (`dash-to-panel@jderose9.github.com`) | APT + `gext` | GNOME Shell 감지 시 설치·활성화 요청 |
 | `tiling-shell` | Tiling Shell GNOME 확장 (`tilingshell@ferrarodomenico.com`) | APT + `gext` | GNOME Shell 감지 시 설치·활성화 요청 |
-| `antigravity` | Google Antigravity 2.x 앱 | `/opt/antigravity` (`/usr/local/bin/antigravity` 심볼릭 링크) | GCS/Auto-Updater에서 최신 버전 조회, `x64`/`arm` 아키텍처 지원, 기존 버전 제거, `chrome-sandbox` 권한(`root:root`, `4755`) 설정, 아이콘 추출 및 `/usr/share/applications/antigravity.desktop` 등록 |
+| `antigravity` | Google Antigravity 2.x 앱 | `/opt/antigravity` (`/usr/local/bin/antigravity-app` 심볼릭 링크) | GCS/Auto-Updater에서 최신 버전 조회, `x64`/`arm` 아키텍처 지원, 기존 버전 제거, `chrome-sandbox` 권한(`root:root`, `4755`) 설정, 아이콘 추출 및 `/usr/share/applications/antigravity-app.desktop` 등록 |
 | `eclipse` | Eclipse IDE for Enterprise Java & Web Developers (JEE) 최신 버전 | `/opt/eclipse` (`/usr/local/bin/eclipse` 심볼릭 링크) | `release.xml`에서 최신 버전 조회, `~/.local/share/applications/eclipse-jee.desktop` 생성 |
 
 ## `~/.bashrc` 자동 추가 블록

@@ -658,9 +658,13 @@ remove_legacy_antigravity() {
     )
     local paths_rm_f=(
         "/usr/local/bin/antigravity"
+        "/usr/local/bin/antigravity-app"
         "/usr/bin/antigravity"
+        "/usr/bin/antigravity-app"
         "/usr/share/applications/antigravity.desktop"
+        "/usr/share/applications/antigravity-app.desktop"
         "/usr/share/icons/hicolor/512x512/apps/antigravity.png"
+        "/usr/share/icons/hicolor/512x512/apps/antigravity-app.png"
     )
 
     local p
@@ -677,20 +681,24 @@ remove_legacy_antigravity() {
 }
 
 configure_antigravity_env() {
-    local exec_bin="/opt/antigravity/antigravity"
+    local exec_bin="/opt/antigravity/antigravity-app"
     local asar_file="/opt/antigravity/resources/app.asar"
     local icon_file="/opt/antigravity/icon.png"
 
+    if [[ "${DRY_RUN}" != true && ! -f "${exec_bin}" && -f "/opt/antigravity/antigravity" ]]; then
+        exec_bin="/opt/antigravity/antigravity"
+    fi
+
     log_info "[3/3] 시스템 심볼릭 링크, 아이콘 추출 및 .desktop 등록 중..."
     if [[ "${DRY_RUN}" == true ]] || [[ -f "${exec_bin}" ]]; then
-        run_cmd sudo ln -sf "${exec_bin}" /usr/local/bin/antigravity
+        run_cmd sudo ln -sf "${exec_bin}" /usr/local/bin/antigravity-app
     else
         log_warn "실행 파일(${exec_bin})을 찾을 수 없어 심볼릭 링크 생성을 건너뜁니다."
     fi
 
     if [[ "${DRY_RUN}" == true ]]; then
-        printf "${C_YELLOW}[DRY-RUN]${C_RESET} app.asar PNG 청크 파싱 → %s 및 /usr/share/icons/hicolor/512x512/apps/antigravity.png 복사\n" "${icon_file}"
-        printf "${C_YELLOW}[DRY-RUN]${C_RESET} /usr/share/applications/antigravity.desktop 생성 및 update-desktop-database 실행\n"
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} app.asar PNG 청크 파싱 → %s 및 /usr/share/icons/hicolor/512x512/apps/antigravity-app.png 복사\n" "${icon_file}"
+        printf "${C_YELLOW}[DRY-RUN]${C_RESET} /usr/share/applications/antigravity-app.desktop 생성 및 update-desktop-database 실행\n"
         return 0
     fi
 
@@ -767,7 +775,7 @@ PY
 
     if [[ "${is_valid_png}" == true ]]; then
         sudo mkdir -p /usr/share/icons/hicolor/512x512/apps
-        sudo cp "${icon_file}" /usr/share/icons/hicolor/512x512/apps/antigravity.png
+        sudo cp "${icon_file}" /usr/share/icons/hicolor/512x512/apps/antigravity-app.png
     fi
 
     local icon_entry=""
@@ -775,11 +783,11 @@ PY
         icon_entry="Icon=${icon_file}"
     fi
 
-    cat <<EOF | sudo tee /usr/share/applications/antigravity.desktop >/dev/null
+    cat <<EOF | sudo tee /usr/share/applications/antigravity-app.desktop >/dev/null
 [Desktop Entry]
 Name=Antigravity
 Comment=Antigravity Platform
-Exec=/usr/local/bin/antigravity %U
+Exec=/usr/local/bin/antigravity-app %U
 ${icon_entry}
 Terminal=false
 Type=Application
@@ -845,7 +853,11 @@ install_antigravity() {
     tar -xzf "${tmp_tar}" -C "${extract_dir}"
 
     local source_dir=""
-    if [[ -d "${extract_dir}/antigravity-${platform_arch}" ]]; then
+    if [[ -d "${extract_dir}/antigravity-app-${platform_arch}" ]]; then
+        source_dir="${extract_dir}/antigravity-app-${platform_arch}"
+    elif [[ -d "${extract_dir}/Antigravity-app-${platform_arch}" ]]; then
+        source_dir="${extract_dir}/Antigravity-app-${platform_arch}"
+    elif [[ -d "${extract_dir}/antigravity-${platform_arch}" ]]; then
         source_dir="${extract_dir}/antigravity-${platform_arch}"
     elif [[ -d "${extract_dir}/Antigravity-${platform_arch}" ]]; then
         source_dir="${extract_dir}/Antigravity-${platform_arch}"
